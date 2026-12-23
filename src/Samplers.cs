@@ -1,0 +1,160 @@
+using System.Diagnostics;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace FlickerGuard;
+
+
+/// <summary>
+/// Runs Intel PresentMon (free, open source) and reads its live CSV output.
+/// PresentMon gives real per-frame timings for every game/app, using Windows' own event tracing.
+/// Column names changed between PresentMon 1.x and 2.x, so we look several up.
+/// </summary>
+public sealed class PresentMonReader : IDisposable
+{
+    readonly Action<FrameSample> _onFrame;
+    Process _proc;
+    readonly Stopwatch _clock;
+    public string Status { get; private set; } = "Not started";
+    public bool Running => _proc is { HasExited: false };
+    /// <summary>While paused, frames are dropped instead of piling up in memory.</summary>
+    public volatile bool Paused;
+
+    public PresentMonReader(Stopwatch clock, Action<FrameSample> onFrame) { _clock = clock; _onFrame = onFrame; }
+
+    public static string FindExe(string configured)
+    {
+        if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return configured;
+        var dirs = new[]
+        {
+            AppContext.BaseDirectory,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) + @"\Intel\PresentMon\PresentMonCli",
+        };
+        foreach (var d in dirs.Where(Directory.Exists))
+        {
+            var hit = Directory.GetFiles(d, "PresentMon*.exe").Where(f => !f.Contains("Capture", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(File.GetLastWriteTime).FirstOrDefault();
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    public void Start(string exe, string args)
+    {
+        Stop();
+        if (exe == null) { Status = "PresentMon not found (see Setup tab)"; return; }
+        try
+        {
+            var psi = new ProcessStartInfo(exe, args)
+            {
+                UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
+            };
+            _proc = Process.Start(psi);
+            var t = new Thread(ReadLoop) { IsBackground = true, Name = "PresentMon reader" };
+            t.Start(_proc);
+            _proc.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) AppPaths.Log("PresentMon: " + e.Data); };
+            _proc.BeginErrorReadLine();
+            Status = "Running: " + Path.GetFileName(exe);
+        }
+        catch (Exception ex) { Status = "PresentMon failed to start: " + ex.Message; }
+    }
+
+    void ReadLoop(object o)
+    {
+        var p = (Process)o;
+        try
+        {
+            var csv = new PresentMonCsv();
+            string line;
+            while ((line = p.StandardOutput.ReadLine()) != null)
+            {
+                if (csv.TryHeader(line)) { Status = $"Running ({csv.Columns} columns)"; continue; }
+                var f = csv.Parse(line, _clock.Elapsed.TotalSeconds);
+                if (f != null && !Paused) _onFrame(f);
+            }
+            Status = "PresentMon stopped (exit code " + (p.HasExited ? p.ExitCode.ToString() : "?") + "). Is the app running as admin?";
+        }
+        catch (Exception ex) { Status = "PresentMon read error: " + ex.Message; }
+    }
+
+
+    public void Stop()
+    {
+        try { if (_proc is { HasExited: false }) _proc.Kill(true); } catch { }
+        _proc = null;
+    }
+
+    public void Dispose() => Stop();
+}
+
+/// <summary>Desktop compositor (DWM) frame counter: works without PresentMon, shows how often the desktop redraws.</summary>
+public sealed class DwmSampler
+{
+    ulong _lastFrame; double _lastT = -1;
+    public double Fps { get; private set; }
+    public double NominalHz { get; private set; }
+
+    public void Sample(double t)
+    {
+        var info = new Native.DWM_TIMING_INFO { cbSize = Marshal.SizeOf<Native.DWM_TIMING_INFO>() };
+        if (Native.DwmGetCompositionTimingInfo(IntPtr.Zero, ref info) != 0) return;
+        if (info.rateRefresh.uiDenominator != 0) NominalHz = (double)info.rateRefresh.uiNumerator / info.rateRefresh.uiDenominator;
+        if (_lastT >= 0 && t > _lastT && info.cFrame >= _lastFrame)
+            Fps = (info.cFrame - _lastFrame) / (t - _lastT);
+        _lastFrame = info.cFrame; _lastT = t;
+    }
+}
+
+public record ScreenStats(double MeanLuma, double DarkGrayPct, double BlackPct, double BrightPct, bool Ok);
+
+/// <summary>
+/// Takes a small screenshot of the monitor and measures how much of it is dark gray.
+/// Near-black grays are where OLED VRR flicker is most visible; pure black (pixels off) does not flicker.
+/// Nothing is saved: only the numbers are kept.
+/// </summary>
+public sealed class ScreenSampler : IDisposable
+{
+    Bitmap _bmp;
+    public ScreenStats Last { get; private set; } = new(0, 0, 0, 0, false);
+
+    public ScreenStats Sample(Rectangle bounds, int darkMax)
+    {
+        try
+        {
+            if (_bmp == null || _bmp.Width != bounds.Width || _bmp.Height != bounds.Height)
+            {
+                _bmp?.Dispose();
+                _bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
+            }
+            using (var g = Graphics.FromImage(_bmp))
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+
+            var data = _bmp.LockBits(new Rectangle(0, 0, _bmp.Width, _bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            long n = 0, dark = 0, black = 0, bright = 0; double sum = 0;
+            const int step = 6;
+            unsafe
+            {
+                for (int y = 0; y < data.Height; y += step)
+                {
+                    byte* row = (byte*)data.Scan0 + (long)y * data.Stride;
+                    for (int x = 0; x < data.Width; x += step)
+                    {
+                        byte* px = row + x * 4;
+                        double l = 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
+                        sum += l; n++;
+                        if (l < 4) black++;
+                        else if (l <= darkMax) dark++;
+                        else if (l > 180) bright++;
+                    }
+                }
+            }
+            _bmp.UnlockBits(data);
+            Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true);
+        }
+        catch { Last = Last with { Ok = false }; }
+        return Last;
+    }
+
+    public void Dispose() => _bmp?.Dispose();
+}

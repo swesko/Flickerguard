@@ -1,0 +1,128 @@
+namespace FlickerGuard;
+
+/// <summary>One frame reported by PresentMon.</summary>
+public record FrameSample(double T, string App, int Pid, double FrameMs, double DisplayMs, string PresentMode, string SwapChain);
+
+/// <summary>
+/// The flicker-risk math, kept free of any Windows code so it can be unit tested on any OS.
+///
+/// Why flicker happens: OLED panels change their gamma slightly with refresh rate. With VRR the refresh rate follows
+/// the app's frame rate, so when frames arrive unevenly (menus, loading screens, desktop apps that redraw now and then)
+/// dark-gray pixels change brightness and you see flicker. Worst when:
+///   1) VRR (G-SYNC) is active for that app,
+///   2) frames are slow and/or uneven (or flip in and out of NVIDIA's LFC frame doubling, ~58-65 fps),
+///   3) the picture has lots of near-black gray.
+/// Score = 100 x VRR x (0.2 + 0.8 x Dark) x (0.3 x LowFps + 0.7 x Instability)     each factor 0..1
+/// Instability = max(frame-time variation, frame-time spikes, LFC crossings).
+/// </summary>
+public static class RiskModel
+{
+    public readonly record struct VrrVerdict(string State, double Factor)
+    {
+        public bool Likely => Factor >= 0.6;
+    }
+
+    /// <summary>
+    /// Decide whether VRR is active, from the NVIDIA settings and PresentMon's present mode.
+    /// globalMode / appMode: 0 off, 1 fullscreen only, 2 fullscreen + windowed ("GSYNC - Global Mode" 0x1094F1F7 / "Application Mode" 0x1194F158).
+    /// appState: "GSYNC - Application State" 0x10A879CF: 1 force off, 2 disallow, 3 ULMB, 4 fixed refresh.
+    /// nvidiaKnown: false when the driver settings could not be read at all.
+    /// </summary>
+    public static VrrVerdict DecideVrr(bool nvidiaKnown, uint? globalMode, uint? appMode, uint? appState, string presentMode, bool fullscreenWindow)
+    {
+        presentMode ??= "";
+        if (!nvidiaKnown) return new("unknown (NVIDIA settings not readable)", 0.7);
+        // a game in exclusive fullscreen shows "Legacy Flip"; borderless/maximized windows promoted by Windows show "Independent Flip"
+        bool fullscreenPath = presentMode.Contains("Independent Flip", StringComparison.OrdinalIgnoreCase)
+                           || presentMode.Contains("Legacy Flip", StringComparison.OrdinalIgnoreCase);
+        uint mode = appMode ?? globalMode ?? 1; // driver default is "fullscreen only"
+
+        VrrVerdict v;
+        if (appState is 1 or 3 or 4 || mode == 0) v = new("off (driver setting)", 0.25);
+        else if (mode == 2) v = new("on (G-SYNC for windowed apps)", 1);
+        else if (fullscreenPath) v = new("on (fullscreen path: " + presentMode + ")", 1);
+        else if (fullscreenWindow) v = new("likely on (fullscreen window)", 0.85);
+        else if (presentMode == "") v = new("probably off (windowed, no PresentMon data)", 0.45);
+        else v = new("off (window composed by Windows)", 0.25);
+
+        if (appState == 2 && v.Factor > 0.6) v = new(v.State + "; driver profile says 'disallow'", 0.6);
+        return v;
+    }
+
+    /// <summary>NVIDIA LFC: below the threshold each frame is shown 2x, 3x... so the panel stays in range.</summary>
+    public static int LfcMultiplier(double fps, int thresholdHz) =>
+        fps > 0 && fps < thresholdHz ? (int)Math.Ceiling(thresholdHz / fps) : 1;
+
+    /// <summary>Counts real crossings of the doubling point (doubling on <-> off), not 31x -> 32x changes at idle.</summary>
+    public static int CountLfcCrossings(IEnumerable<int> multipliers)
+    {
+        int n = 0; bool? prev = null;
+        foreach (var m in multipliers) { bool on = m > 1; if (prev.HasValue && prev.Value != on) n++; prev = on; }
+        return n;
+    }
+
+    public readonly record struct Breakdown(double Dark, double Low, double Jitter, double Spikes, double Lfc, double Instability, double Risk);
+
+    public static Breakdown Score(double vrrFactor, double darkGrayPct, double fps, double jitterPct, double spikeRatio, int lfcCrossings)
+    {
+        double dark = Clamp((darkGrayPct - 5) / 35.0);              // 5% -> 0, 40%+ -> 1
+        double low = fps < 0.5 ? 0 : Clamp((150 - fps) / 90.0);     // 150+ fps -> 0, 60 fps or less -> 1 (0 = nothing drawn)
+        double jitter = Clamp(jitterPct / 30.0);                    // 30%+ frame time variation -> 1
+        double spikes = Clamp((spikeRatio - 1.5) / 2.5);            // worst 1% at 4x the average -> 1
+        double lfc = Clamp(lfcCrossings / 3.0);
+        double instab = Math.Max(jitter, Math.Max(spikes, lfc));
+        double risk = Math.Round(100 * Clamp(vrrFactor) * (0.2 + 0.8 * dark) * (0.3 * low + 0.7 * instab), 1);
+        return new(dark, low, jitter, spikes, lfc, instab, risk);
+    }
+
+    /// <summary>Average, worst-1% and variation (%) of a set of frame times.</summary>
+    public static (double mean, double p99, double cvPct) FrameStats(IReadOnlyList<double> ms)
+    {
+        if (ms.Count == 0) return (0, 0, 0);
+        double mean = ms.Average();
+        double sd = Math.Sqrt(ms.Select(x => (x - mean) * (x - mean)).Average());
+        var sorted = ms.OrderBy(x => x).ToArray();
+        double p99 = sorted[(int)Math.Min(sorted.Length - 1, Math.Floor(sorted.Length * 0.99))];
+        return (mean, p99, mean > 0 ? 100 * sd / mean : 0);
+    }
+
+    static double Clamp(double v) => double.IsNaN(v) ? 0 : Math.Max(0, Math.Min(1, v));
+}
+
+/// <summary>Reads PresentMon's CSV. Column names differ between PresentMon 1.x and 2.x, so several are tried.</summary>
+public sealed class PresentMonCsv
+{
+    int _app = -1, _pid = -1, _ms = -1, _busy = -1, _wait = -1, _disp = -1, _mode = -1, _swap = -1, _cols;
+    public bool HasHeader { get; private set; }
+    public int Columns => _cols;
+
+    /// <summary>Returns true if the line was the header.</summary>
+    public bool TryHeader(string line)
+    {
+        if (HasHeader || line == null || !line.StartsWith("Application", StringComparison.OrdinalIgnoreCase)) return false;
+        var h = line.Split(',').Select(x => x.Trim()).ToArray();
+        int Find(params string[] names) { foreach (var n in names) { int i = Array.FindIndex(h, x => x.Equals(n, StringComparison.OrdinalIgnoreCase)); if (i >= 0) return i; } return -1; }
+        _app = Find("Application"); _pid = Find("ProcessID");
+        _ms = Find("MsBetweenPresents", "FrameTime", "MsBetweenAppStart");
+        _busy = Find("CPUBusy"); _wait = Find("CPUWait");
+        _disp = Find("MsBetweenDisplayChange", "DisplayedTime");
+        _mode = Find("PresentMode"); _swap = Find("SwapChainAddress");
+        _cols = h.Length; HasHeader = true;
+        return true;
+    }
+
+    public FrameSample Parse(string line, double t)
+    {
+        if (!HasHeader || line == null) return null;
+        var c = line.Split(',');
+        if (c.Length < _cols) return null;
+        double ms = Num(c, _ms);
+        if (double.IsNaN(ms) && _busy >= 0 && _wait >= 0) ms = Num(c, _busy) + Num(c, _wait);
+        if (double.IsNaN(ms) || ms <= 0) return null;
+        int.TryParse(_pid >= 0 ? c[_pid] : "0", out var pid);
+        return new FrameSample(t, _app >= 0 ? c[_app] : "?", pid, ms, Num(c, _disp), _mode >= 0 ? c[_mode] : "", _swap >= 0 ? c[_swap] : "");
+    }
+
+    static double Num(string[] c, int i) =>
+        i >= 0 && i < c.Length && double.TryParse(c[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : double.NaN;
+}

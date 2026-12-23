@@ -1,0 +1,113 @@
+# FlickerGuard: OLED VRR flicker monitor and fixer
+
+Made for an **LG 27GR95QE (240 Hz OLED)** with an **NVIDIA RTX 5080**. It works with other G-SYNC / VRR monitors too.
+
+## Screenshots
+
+Screenshots from a real Windows PC are coming soon. The app was built on Linux, where its window can't be shown, so there aren't any yet. To add one, save a PNG in `docs/screenshots/` and link it here.
+
+## What it does
+
+1. **Measures**, twice a second:
+   - FPS and frame times of the program in front (exact numbers once PresentMon is installed, see step 3 below)
+   - an **estimate** of the real panel refresh (VRR plus NVIDIA frame doubling)
+   - how much of the screen is **dark gray**, which is where OLED VRR flicker shows
+   - a **flicker risk score from 0 to 100**, with the reason ("frame times vary 40%", "FPS crossing the frame-doubling point", and so on)
+2. **Shows it on a dashboard**: live charts (FPS vs. panel Hz with the 58–65 fps "flip zone" marked, risk, frame time, dark-gray share) and a frame-time histogram. Hover over a chart for exact values. You can pick 1, 5 or 30 minutes of history.
+3. **Logs everything to CSV** (2 rows per second) so you can analyze it in Excel, Power BI or Python.
+4. **Suggests fixes and applies them with one click.** Every change can be undone.
+   - Switch the Windows refresh rate (manually, or automatically per game)
+   - Cap FPS globally or per game (NVIDIA "Max Frame Rate", stored in the driver)
+   - G-SYNC mode: off, fullscreen only, or fullscreen and windowed. Fullscreen only stops desktop and browser flicker.
+   - Turn VRR off for one specific game (fixed refresh)
+   - Turn off Windows' own "Variable refresh rate" for windowed games
+   - Points you to **NVIDIA G-SYNC Tweaks** (Nov 2026, by the author of NVIDIA Profile Inspector) for the deeper fix that moves the 60↔120 Hz frame-doubling point
+5. **Undo page**: lists every change with its original value. "Undo everything" puts it all back.
+
+## How to run it
+
+1. Copy **`FlickerGuard.exe`** anywhere, for example `C:\Tools\FlickerGuard\`.
+2. Double-click it and click **Yes** when Windows asks for admin rights. Admin is needed to save NVIDIA settings and read frame times.
+   - If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway**. This happens because the file isn't code-signed.
+3. *(Recommended)* For exact game frame times, get **Intel PresentMon** (free):
+   - Go to https://github.com/GameTechDev/PresentMon/releases
+   - Download the **console** file, named like `PresentMon-2.x.x-x64.exe`. You don't need the big installer.
+   - Put it in the **same folder as FlickerGuard.exe**, or leave it in Downloads. It is found automatically.
+   - In FlickerGuard: **Setup → Save & restart capture**.
+4. Use your PC normally for about 30 seconds (the desktop, a game menu), then open **Fixes**.
+
+Nothing to install: the .exe contains everything it needs, including .NET.
+
+## New in v0.2.1 (bug-fix release)
+- Slow desktop apps (like Claude while idle) are measured from their own frames instead of the desktop's.
+- G-SYNC changes made in NVIDIA Control Panel or the NVIDIA App are picked up within 30 seconds.
+- A refresh rate you pick by hand no longer switches back after 2 seconds.
+- Exclusive-fullscreen games count as fullscreen for G-SYNC.
+- Undo and pause fixes. The full list is in `docs/DEBUGGING_REPORT.md`.
+
+## New in v0.2.0
+- New look: tabs along the top, a violet accent, rounded cards, status pills and a dark title bar.
+- **G-SYNC off for one app** (Fixes tab, or "Off" in Game profiles). It sets NVIDIA's "G-SYNC Application Mode" to Off for that .exe only, which is the method Blur Busters recommends. Use it for desktop apps that flicker even when you're only looking at them, like Claude, Discord or Spotify.
+- A **Multi-Plane Overlay (MPO) off** switch for flicker in Chromium/Electron apps. It needs a restart and may be ignored on Windows 11 24H2 and newer.
+- Smarter VRR detection: it now reads the NVIDIA global and per-app G-SYNC settings plus PresentMon's present mode. "Independent Flip" means G-SYNC treats the window as fullscreen.
+- The risk score now reacts to frame-time spikes. The CSV log has new columns: present_mode, vrr_state, spike_ratio and the G-SYNC settings.
+
+## Recommended order of fixes for VRR flicker
+
+1. **G-SYNC: fullscreen only.** Fixes desktop, browser and launcher flicker.
+2. **Global cap of about 234 fps** (a few fps under 240). This is standard G-SYNC advice.
+3. **Per-game cap** for games whose menus or loading screens make FPS swing.
+4. If a game sits **around 55–68 fps**: cap it at 50, get it above 70, or use G-SYNC Tweaks.
+5. If one dark game or app still flickers: **G-SYNC off for that app**. For a game, turn V-Sync on in the game.
+6. Keep the monitor firmware up to date. Some flicker is built into OLED panels, and no software removes 100% of it.
+
+## Where the files are
+
+`%LOCALAPPDATA%\FlickerGuard\`
+- `logs\session_*.csv`: your measurements
+- `undo-journal.json`: original values of everything that was changed
+- `settings.json`: profiles and options
+- `app.log`: technical log (send this if something goes wrong)
+
+## Honest notes
+
+- **Not yet tested on a real Windows PC.** It was built on Linux. Everything compiles, but the first run on your PC is the real test.
+- "Panel refresh" is an **estimate**. Windows has no way to read the real panel Hz. Your monitor's OSD Hz counter is the real number.
+- Exclusive-fullscreen games may block the screenshot used for the dark-gray measurement. Borderless windowed works best.
+- A G-SYNC mode change applies to games started afterwards.
+- FlickerGuard doesn't change undocumented driver values itself. That is what G-SYNC Tweaks is for, and it has its own backups.
+
+## Notes for collaborators
+
+- **Status:** v0.2.1. The logic is covered by 40 unit tests (`tests/`), and every push runs them and builds the Windows exe in GitHub Actions (download it from the run's *Artifacts*). The window, driver writes and refresh switching have only been tested on one PC so far.
+- **Debugging history:** [docs/DEBUGGING_REPORT.md](docs/DEBUGGING_REPORT.md) lists every bug found, how it was fixed and what's still unverified.
+- **Reporting a bug:** open an issue with what you saw, `%LOCALAPPDATA%\FlickerGuard\app.log`, your GPU/monitor/driver version and, if possible, a short CSV log from the same minutes. Please don't commit your own logs: `session_*.csv` is git-ignored on purpose.
+- **Changing the risk score or VRR check:** that logic lives in `src/RiskModel.cs` with no Windows code in it, so you can work on it from any OS. Add a test in `tests/RiskModelTests.cs` and run `dotnet test tests/FlickerGuard.Tests.csproj`.
+- **Safety rule:** every change to Windows or the NVIDIA driver must go through the undo journal (`UndoJournal.Record` before writing).
+
+## Building from source
+
+You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
+- App: `dotnet publish src/FlickerGuard.csproj -c Release -o out` produces `out/FlickerGuard.exe` (single file, self-contained).
+- Tests: `dotnet test tests/FlickerGuard.Tests.csproj` runs on any OS. They cover the risk model, VRR verdict, LFC math, PresentMon parsing and the undo journal.
+- CI: every push runs the tests and a Windows build. The exe is attached to the GitHub Actions run.
+
+## Code map
+| File | What it does |
+| --- | --- |
+| `src/RiskModel.cs` | Flicker-risk formula, VRR verdict, LFC math, PresentMon CSV parser (no Windows code, unit tested) |
+| `src/Metrics.cs` | Turns live frames + screen samples into a `Tick` twice a second; CSV logger |
+| `src/Samplers.cs` | PresentMon process, DWM frame counter, screen darkness sampler |
+| `src/NvidiaManager.cs` | NVIDIA driver settings (DRS) read/write with undo |
+| `src/DisplayManager.cs`, `WindowsVrr.cs`, `WindowsMpo.cs` | Refresh rate, Windows VRR flag, MPO switch, all with undo |
+| `src/Advisor.cs` | Turns the last 30 s into suggested fixes; undo-all |
+| `src/Storage.cs` | Settings, game profiles, undo journal (`%LOCALAPPDATA%\FlickerGuard`) |
+| `src/MainForm.cs`, `Charts.cs`, `Ui.cs` | Window, tabs, charts, styled controls |
+
+## License
+
+FlickerGuard is released under the [MIT License](LICENSE).
+
+It uses [NvAPIWrapper](https://github.com/falahati/NvAPIWrapper) by Soroush Falahati, which is licensed under the **GNU LGPL-3.0**, and the .NET runtime (MIT). The license texts and how to replace NvAPIWrapper with your own build are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+FlickerGuard is not affiliated with or endorsed by NVIDIA, LG or Microsoft.
