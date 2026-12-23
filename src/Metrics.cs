@@ -141,7 +141,7 @@ public sealed class MetricsEngine
         double maxHz = Math.Max(60, t.WindowsHz);
         if (vrr && t.Fps > 1)
         {
-            int m = RiskModel.LfcMultiplier(t.Fps, cfg.LfcThresholdHz);
+            int m = RiskModel.LfcMultiplier(t.Fps, cfg.LfcThresholdHz, maxHz);
             t.LfcMultiplier = m;
             t.PanelHzEst = Math.Min(maxHz, t.Fps * m);
         }
@@ -188,29 +188,33 @@ public sealed class MetricsEngine
 /// <summary>Writes every tick to a CSV file you can open in Excel / Power BI / Python.</summary>
 public sealed class CsvLogger : IDisposable
 {
+    readonly object _gate = new();
     StreamWriter _w;
     public string FilePath { get; private set; }
 
     public void Write(Tick t)
     {
-        if (_w == null)
+        lock (_gate)
         {
-            FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
-            _w = new StreamWriter(FilePath) { AutoFlush = true };
-            _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio");
+            if (_w == null)
+            {
+                FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+                _w = new StreamWriter(FilePath) { AutoFlush = true };
+                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio");
+            }
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            _w.WriteLine(string.Join(",",
+                t.Time.ToString("yyyy-MM-dd HH:mm:ss.f", ci), Q(t.App), Q(t.Source),
+                t.Fps.ToString("0.0", ci), t.FrameMs.ToString("0.00", ci), t.FrameP99Ms.ToString("0.00", ci), t.JitterPct.ToString("0.0", ci),
+                t.WindowsHz.ToString("0", ci), t.PanelHzEst.ToString("0", ci), t.LfcMultiplier, t.Fullscreen ? 1 : 0, t.VrrLikely ? 1 : 0,
+                t.MeanLuma.ToString("0.0", ci), t.DarkGrayPct.ToString("0.0", ci), t.Risk.ToString("0.0", ci), Q(t.RiskWhy),
+                t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
+                t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci)));
         }
-        var ci = System.Globalization.CultureInfo.InvariantCulture;
-        _w.WriteLine(string.Join(",",
-            t.Time.ToString("yyyy-MM-dd HH:mm:ss.f", ci), Q(t.App), Q(t.Source),
-            t.Fps.ToString("0.0", ci), t.FrameMs.ToString("0.00", ci), t.FrameP99Ms.ToString("0.00", ci), t.JitterPct.ToString("0.0", ci),
-            t.WindowsHz.ToString("0", ci), t.PanelHzEst.ToString("0", ci), t.LfcMultiplier, t.Fullscreen ? 1 : 0, t.VrrLikely ? 1 : 0,
-            t.MeanLuma.ToString("0.0", ci), t.DarkGrayPct.ToString("0.0", ci), t.Risk.ToString("0.0", ci), Q(t.RiskWhy),
-            t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
-            t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci)));
     }
 
     static string Q(string s) => "\"" + (s ?? "").Replace("\"", "'") + "\"";
 
-    public void Stop() { _w?.Dispose(); _w = null; }
+    public void Stop() { lock (_gate) { _w?.Dispose(); _w = null; } }
     public void Dispose() => Stop();
 }

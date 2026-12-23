@@ -49,9 +49,58 @@ public static class RiskModel
         return v;
     }
 
-    /// <summary>NVIDIA LFC: below the threshold each frame is shown 2x, 3x... so the panel stays in range.</summary>
-    public static int LfcMultiplier(double fps, int thresholdHz) =>
-        fps > 0 && fps < thresholdHz ? (int)Math.Ceiling(thresholdHz / fps) : 1;
+    /// <summary>NVIDIA LFC: below the threshold each frame is shown 2x, 3x... so the panel stays in range (when maxHz has room to double).</summary>
+    public static int LfcMultiplier(double fps, int thresholdHz, double maxHz = 240)
+    {
+        if (fps <= 0 || fps >= thresholdHz || maxHz < thresholdHz * 1.5 || fps * 2 > maxHz) return 1;
+        int m = (int)Math.Ceiling(thresholdHz / fps);
+        int maxM = Math.Max(1, (int)Math.Floor(maxHz / fps));
+        return Math.Clamp(m, 1, maxM);
+    }
+
+    /// <summary>Rec.709 perceived brightness (0..255).</summary>
+    public static double PixelLuma(byte r, byte g, byte b) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+    /// <summary>
+    /// True when a pixel is near-black neutral/low-saturation gray (where OLED VRR flicker is visible),
+    /// rejecting pure black (pixels off) and bright saturated colors like pure blue (#0000FF) or red (#FF0000).
+    /// </summary>
+    public static bool IsDarkGrayPixel(byte r, byte g, byte b, int darkMax, int maxChroma = 28)
+    {
+        double l = PixelLuma(r, g, b);
+        if (l < 4 || l > darkMax) return false;
+        int max = Math.Max(r, Math.Max(g, b));
+        int min = Math.Min(r, Math.Min(g, b));
+        return (max - min) <= maxChroma;
+    }
+
+    /// <summary>
+    /// Picks a steady per-game FPS cap that the game can actually hold without colliding with the LFC flip zone
+    /// or exceeding the display's current maximum refresh rate. Returns null when the LFC flip-zone rule applies instead.
+    /// </summary>
+    public static int? SuggestSteadyFpsCap(double medFps, double p10Fps, int maxHz, int lfcThresholdHz = 62)
+    {
+        if (medFps < 32 || maxHz < 50) return null;
+        int maxSafeCap = Math.Max(45, maxHz - Math.Max(3, maxHz / 40));
+        bool hasLfc = maxHz >= lfcThresholdHz * 1.5;
+        int minAboveLfc = lfcThresholdHz + 8; // e.g. 70 fps when LFC starts around 62 Hz
+
+        if (hasLfc)
+        {
+            // Sitting inside the 52..70 fps flip zone is handled by the dedicated LFC flip-zone recommendation (cap at 50).
+            if (medFps > 52 && medFps < minAboveLfc) return null;
+            if (medFps >= minAboveLfc && maxSafeCap >= minAboveLfc)
+            {
+                int raw = (int)(Math.Floor(p10Fps / 5.0) * 5);
+                return Math.Clamp(raw, minAboveLfc, Math.Min(maxSafeCap, (int)Math.Ceiling(medFps)));
+            }
+        }
+
+        // Low-FPS game (below the flip zone) or a 60 Hz mode without LFC: pick a cap the game can genuinely hold.
+        int lowRaw = (int)(Math.Floor(p10Fps / 5.0) * 5);
+        int ceiling = Math.Min(maxSafeCap, Math.Max(30, (int)Math.Floor(medFps)));
+        return Math.Clamp(lowRaw, 30, ceiling);
+    }
 
     /// <summary>Counts real crossings of the doubling point (doubling on <-> off), not 31x -> 32x changes at idle.</summary>
     public static int CountLfcCrossings(IEnumerable<int> multipliers)

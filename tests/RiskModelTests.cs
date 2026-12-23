@@ -194,4 +194,64 @@ public class UndoJournalTests
         Assert.Equal(50, back.LfcThresholdHz);
         Assert.Equal("Off", back.Profiles.Single().Vrr);
     }
+
+    [Fact] public void Undo_selected_syncs_per_app_profile_fields()
+    {
+        var s = new AppSettings();
+        s.Profiles.Add(new AppProfile { Exe = "claude.exe", FpsCap = 120, Vrr = "Off" });
+
+        var vrrRec = new ChangeRecord
+        {
+            Key = "drs-app:claude.exe:1194F158",
+            Kind = "drs-app",
+            Original = new() { ["exe"] = "claude.exe", ["id"] = 0x1194F158u.ToString(), ["had"] = "False", ["value"] = "" }
+        };
+        Assert.True(s.SyncAfterUndo(vrrRec));
+        Assert.Equal("Default", s.Profiles.Single().Vrr);
+        Assert.Equal(120, s.Profiles.Single().FpsCap);
+
+        var capRec = new ChangeRecord
+        {
+            Key = "drs-app:claude.exe:10835002",
+            Kind = "drs-app",
+            Original = new() { ["exe"] = "claude.exe", ["id"] = 0x10835002u.ToString(), ["had"] = "True", ["value"] = "90" }
+        };
+        Assert.True(s.SyncAfterUndo(capRec));
+        Assert.Equal(90, s.Profiles.Single().FpsCap);
+    }
+}
+
+public class DarkGrayAndCapTests
+{
+    [Fact] public void Neutral_and_slate_dark_grays_count_as_dark_gray()
+    {
+        Assert.True(RiskModel.IsDarkGrayPixel(24, 24, 24, 60));
+        Assert.True(RiskModel.IsDarkGrayPixel(22, 26, 34, 60)); // typical dark UI slate
+    }
+
+    [Fact] public void Saturated_blue_red_and_pure_black_are_not_dark_gray()
+    {
+        Assert.False(RiskModel.IsDarkGrayPixel(0, 0, 255, 60)); // bright pure blue (luma 18.4)
+        Assert.False(RiskModel.IsDarkGrayPixel(255, 0, 0, 60)); // bright pure red (luma 54.2)
+        Assert.False(RiskModel.IsDarkGrayPixel(0, 0, 0, 60));   // pure black (pixels off)
+    }
+
+    [Fact] public void Lfc_does_not_double_above_display_max_hz()
+    {
+        Assert.Equal(1, RiskModel.LfcMultiplier(59.8, 62, maxHz: 60));  // 60 Hz mode has no room for LFC doubling
+        Assert.Equal(1, RiskModel.LfcMultiplier(61.0, 62, maxHz: 120)); // 61 * 2 = 122 > 120 Hz
+        Assert.Equal(2, RiskModel.LfcMultiplier(55.0, 62, maxHz: 120)); // 55 * 2 = 110 <= 120 Hz
+    }
+
+    [Fact] public void Steady_fps_cap_matches_what_game_and_monitor_can_hold()
+    {
+        // High-FPS game on 240 Hz -> cap near p10 above LFC
+        Assert.Equal(95, RiskModel.SuggestSteadyFpsCap(medFps: 120, p10Fps: 98, maxHz: 240));
+        // Game sitting inside the 52..70 LFC flip zone on 240 Hz -> yields to the dedicated 50 fps LFC card
+        Assert.Null(RiskModel.SuggestSteadyFpsCap(medFps: 58, p10Fps: 44, maxHz: 240));
+        // Heavy 45 fps game on 240 Hz -> realistic holdable cap (35), never 70 fps
+        Assert.Equal(35, RiskModel.SuggestSteadyFpsCap(medFps: 45, p10Fps: 38, maxHz: 240));
+        // 60 Hz display mode -> stays below 60 Hz (maxSafeCap = 57)
+        Assert.Equal(55, RiskModel.SuggestSteadyFpsCap(medFps: 60, p10Fps: 56, maxHz: 60));
+    }
 }

@@ -115,46 +115,61 @@ public record ScreenStats(double MeanLuma, double DarkGrayPct, double BlackPct, 
 /// </summary>
 public sealed class ScreenSampler : IDisposable
 {
+    readonly object _gate = new();
     Bitmap _bmp;
+    bool _disposed;
     public ScreenStats Last { get; private set; } = new(0, 0, 0, 0, false);
 
-    public ScreenStats Sample(Rectangle bounds, int darkMax)
+    public ScreenStats Sample(Rectangle bounds, int darkMax, Rectangle? ignoreScreenRect = null)
     {
-        try
+        lock (_gate)
         {
-            if (_bmp == null || _bmp.Width != bounds.Width || _bmp.Height != bounds.Height)
+            if (_disposed) return Last;
+            try
             {
-                _bmp?.Dispose();
-                _bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
-            }
-            using (var g = Graphics.FromImage(_bmp))
-                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
-
-            var data = _bmp.LockBits(new Rectangle(0, 0, _bmp.Width, _bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-            long n = 0, dark = 0, black = 0, bright = 0; double sum = 0;
-            const int step = 6;
-            unsafe
-            {
-                for (int y = 0; y < data.Height; y += step)
+                if (_bmp == null || _bmp.Width != bounds.Width || _bmp.Height != bounds.Height)
                 {
-                    byte* row = (byte*)data.Scan0 + (long)y * data.Stride;
-                    for (int x = 0; x < data.Width; x += step)
+                    _bmp?.Dispose();
+                    _bmp = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
+                }
+                using (var g = Graphics.FromImage(_bmp))
+                    g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy);
+
+                Rectangle? localIgnore = ignoreScreenRect is Rectangle ir
+                    ? new Rectangle(ir.X - bounds.X, ir.Y - bounds.Y, ir.Width, ir.Height)
+                    : null;
+
+                var data = _bmp.LockBits(new Rectangle(0, 0, _bmp.Width, _bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                long n = 0, dark = 0, black = 0, bright = 0; double sum = 0;
+                const int step = 6;
+                unsafe
+                {
+                    for (int y = 0; y < data.Height; y += step)
                     {
-                        byte* px = row + x * 4;
-                        double l = 0.0722 * px[0] + 0.7152 * px[1] + 0.2126 * px[2];
-                        sum += l; n++;
-                        if (l < 4) black++;
-                        else if (l <= darkMax) dark++;
-                        else if (l > 180) bright++;
+                        byte* row = (byte*)data.Scan0 + (long)y * data.Stride;
+                        for (int x = 0; x < data.Width; x += step)
+                        {
+                            if (localIgnore is Rectangle skip && skip.Contains(x, y)) continue;
+                            byte* px = row + x * 4;
+                            byte b = px[0], gr = px[1], r = px[2];
+                            double l = RiskModel.PixelLuma(r, gr, b);
+                            sum += l; n++;
+                            if (l < 4) black++;
+                            else if (RiskModel.IsDarkGrayPixel(r, gr, b, darkMax)) dark++;
+                            else if (l > 180) bright++;
+                        }
                     }
                 }
+                _bmp.UnlockBits(data);
+                Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true);
             }
-            _bmp.UnlockBits(data);
-            Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true);
+            catch { Last = Last with { Ok = false }; }
+            return Last;
         }
-        catch { Last = Last with { Ok = false }; }
-        return Last;
     }
 
-    public void Dispose() => _bmp?.Dispose();
+    public void Dispose()
+    {
+        lock (_gate) { _disposed = true; _bmp?.Dispose(); _bmp = null; }
+    }
 }

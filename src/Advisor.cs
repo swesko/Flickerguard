@@ -101,23 +101,24 @@ public static class Advisor
         if (!isDesktop && avgRisk > 25)
         {
             // 3) Unstable FPS in a game/menu -> per-game cap at a level it can hold
-            if (avgJit > 12 && nv)
+            if (avgJit > 12 && nv && RiskModel.SuggestSteadyFpsCap(medFps, p10Fps, maxHz, cfg.LfcThresholdHz) is int cap)
             {
-                int cap = (int)(Math.Floor(p10Fps / 5) * 5);
-                cap = Math.Max(cap, 70); cap = Math.Min(cap, maxHz - 3);
+                string lfcNote = cap >= cfg.LfcThresholdHz + 8
+                    ? $" Kept at {cap}+ fps to stay clear of frame doubling."
+                    : $" Kept under {maxHz} Hz at a rate {app} can actually hold.";
                 list.Add(new Recommendation
                 {
                     Title = $"Cap {app} at {cap} fps to steady it",
                     Detail = $"FPS in {app} swings a lot (frame time variation {avgJit:0}%, 10% of the time below {p10Fps:0} fps). " +
-                             "A cap the game can hold keeps the refresh rate steady, so brightness stays steady. Kept above 70 fps to stay clear of frame doubling.",
+                             "A cap the game can hold keeps the refresh rate steady, so brightness stays steady." + lfcNote,
                     Priority = 90,
                     ActionLabel = $"Cap {app} at {cap} fps",
                     Apply = () => SaveProfile(cfg, app, p => p.FpsCap = cap)
                 });
             }
 
-            // 4) Sitting around 55-68 fps -> NVIDIA LFC flips 60 <-> 120 Hz
-            if (medFps is > 52 and < 70)
+            // 4) Sitting around 55-68 fps -> NVIDIA LFC flips 60 <-> 120 Hz (only applies when maxHz has room to double)
+            if (maxHz >= cfg.LfcThresholdHz * 1.5 && medFps > 52 && medFps < cfg.LfcThresholdHz + 8)
                 list.Add(new Recommendation
                 {
                     Title = "FPS sits in the 60/120 Hz flip zone",
