@@ -313,4 +313,44 @@ public class StaticDarkTests
         Assert.Equal(0, tr.Update(t0.AddSeconds(33), 0));
         Assert.Equal(0, tr.Update(t0.AddSeconds(33.5), 60));
     }
+
+    [Fact]
+    public void Tracker_does_not_count_paused_gaps_or_failed_captures()
+    {
+        var tr = new StaticDarkTracker();
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0);
+        for (int i = 0; i <= 10; i++) tr.Update(t0.AddSeconds(i * 0.5), 60); // 5 s static
+        // Pause monitoring for 60 s, then resume on a dark-gray screen: must start fresh at 0 s, not jump to 65 s
+        Assert.Equal(0, tr.Update(t0.AddSeconds(65), 60), 1);
+
+        // Failed CopyFromScreen ticks (sampleOk = false) must not advance the timer and must reset after GraceSeconds
+        Assert.Equal(0.5, tr.Update(t0.AddSeconds(65.5), 60, sampleOk: true), 1);
+        tr.Update(t0.AddSeconds(66.0), 60, sampleOk: false);
+        tr.Update(t0.AddSeconds(67.5), 60, sampleOk: false);
+        Assert.Equal(0, tr.Update(t0.AddSeconds(68.0), 60, sampleOk: true), 1);
+    }
+
+    [Fact]
+    public void V2_dlss_frame_generation_rows_use_displayed_time()
+    {
+        const string V2Header = "Application,ProcessID,SwapChainAddress,PresentRuntime,SyncInterval,PresentFlags,AllowsTearing,PresentMode,FrameType,CPUStartTime,CPUBusy,CPUWait,GPULatency,GPUTime,GPUBusy,VideoBusy,GPUWait,DisplayLatency,DisplayedTime,AnimationError";
+        var c = new PresentMonCsv();
+        Assert.True(c.TryHeader(V2Header));
+        // Generated frame: CPUBusy=NA, CPUWait=NA, DisplayedTime=4.2
+        var fg = c.Parse("cyberpunk2077.exe,99,0x5,DXGI,0,0,1,Hardware: Independent Flip,NVIDIA_DLSS-FG,NA,NA,NA,0,0,0,0,0,4.2,4.2,NA", 2.0);
+        Assert.NotNull(fg);
+        Assert.Equal(4.2, fg.FrameMs, 3);
+        Assert.Equal(4.2, fg.DisplayMs, 3);
+        // Unshown generated frame (DisplayedTime=0 or NA) is still skipped
+        Assert.Null(c.Parse("cyberpunk2077.exe,99,0x5,DXGI,0,0,1,Hardware: Independent Flip,NVIDIA_DLSS-FG,NA,NA,NA,0,0,0,0,0,0,0,NA", 2.1));
+    }
+
+    [Fact]
+    public void Newest_tick_frames_takes_tail_instead_of_stale_head()
+    {
+        var window = new double[] { 100.0, 90.0, 16.5, 16.7 }; // oldest .. newest
+        Assert.Equal(new double[] { 16.5, 16.7 }, RiskModel.NewestTickFrames(window, fps: 4.0).ToArray());
+        // Slow 1 fps app (3 s window = 3 frames): takes the single newest frame, not index 0
+        Assert.Equal(new double[] { 16.7 }, RiskModel.NewestTickFrames(new double[] { 200.0, 180.0, 16.7 }, fps: 1.0).ToArray());
+    }
 }

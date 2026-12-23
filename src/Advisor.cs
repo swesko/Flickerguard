@@ -20,19 +20,21 @@ public static class Advisor
     {
         var list = new List<Recommendation>();
         var recent = m.Last(30).Where(t => !t.App.Equals("flickerguard.exe", StringComparison.OrdinalIgnoreCase)).ToList(); // ignore our own window
+        var window = m.Last(120).Where(t => !t.App.Equals("flickerguard.exe", StringComparison.OrdinalIgnoreCase)).ToList(); // keep advice visible while reading this tab
         int maxHz = display?.RefreshHz ?? 240;
         bool nv = NvidiaManager.Available;
 
-        if (recent.Count < 6)
+        if (window.Count < 6)
         {
             list.Add(new Recommendation { Title = "Collecting data...", Detail = "Use your PC normally (desktop, a game menu) for ~30 seconds. Time spent looking at FlickerGuard itself is not counted.", Priority = 0 });
             return list;
         }
 
         // Prefer the last game seen in the past 2 minutes (you are probably looking at FlickerGuard right now)
-        var game = m.Last(120).Where(t => !MetricsEngine.IsDesktop(t.App)).GroupBy(t => t.App)
+        var game = window.Where(t => !MetricsEngine.IsDesktop(t.App)).GroupBy(t => t.App)
             .Where(g => g.Count() >= 10).OrderByDescending(g => g.Max(t => t.T)).FirstOrDefault();
-        var byApp = game ?? recent.GroupBy(t => t.App).OrderByDescending(g => g.Count()).First();
+        var activePool = recent.Count >= 6 ? recent : window;
+        var byApp = game ?? activePool.GroupBy(t => t.App).OrderByDescending(g => g.Count()).First();
         string app = byApp.Key;
         var ticks = byApp.ToList();
         double avgRisk = ticks.Average(t => t.Risk);
@@ -158,7 +160,7 @@ public static class Advisor
             });
 
         // 7) No PresentMon -> desktop-level data only
-        if (recent.All(t => t.Source.StartsWith("DWM")))
+        if (activePool.All(t => t.Source.StartsWith("DWM")))
             list.Add(new Recommendation
             {
                 Title = "Install PresentMon for exact game frame times",
@@ -168,8 +170,9 @@ public static class Advisor
             });
 
         // 7b) A big dark-gray area that hasn't changed for a long time -> OLED static dimming can crush near-black
-        var staticTicks = recent.Where(t => t.StaticDarkSec > 0).ToList();
-        double longestStatic = recent.Count > 0 ? recent.Max(t => t.StaticDarkSec) : 0;
+        var staticPool = recent.Count >= 6 ? recent : window;
+        var staticTicks = staticPool.Where(t => t.StaticDarkSec > 0).ToList();
+        double longestStatic = staticPool.Count > 0 ? staticPool.Max(t => t.StaticDarkSec) : 0;
         if (longestStatic >= 45 && staticTicks.Count > 0 && staticTicks.Average(t => t.StaticDarkPct) >= 25)
             list.Add(new Recommendation
             {

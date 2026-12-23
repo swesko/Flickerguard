@@ -151,6 +151,14 @@ public static class RiskModel
         return (mean, p99, mean > 0 ? 100 * sd / mean : 0);
     }
 
+    /// <summary>Newest ~0.5 s slice of a tick's frame-time window so consecutive 0.5 s ticks don't repeat old frames.</summary>
+    public static IEnumerable<double> NewestTickFrames(double[] recentFrameMs, double fps)
+    {
+        if (recentFrameMs == null || recentFrameMs.Length == 0) return Array.Empty<double>();
+        int take = Math.Clamp((int)Math.Round(Math.Max(1, fps) * 0.5), 1, recentFrameMs.Length);
+        return recentFrameMs.Skip(recentFrameMs.Length - take);
+    }
+
     static double Clamp(double v) => double.IsNaN(v) ? 0 : Math.Max(0, Math.Min(1, v));
 }
 
@@ -181,11 +189,15 @@ public sealed class PresentMonCsv
         if (!HasHeader || line == null) return null;
         var c = line.Split(',');
         if (c.Length < _cols) return null;
+        double disp = Num(c, _disp);
         double ms = Num(c, _ms);
         if (double.IsNaN(ms) && _busy >= 0 && _wait >= 0) ms = Num(c, _busy) + Num(c, _wait);
+        // In PresentMon 2.x (_ms < 0), DLSS/FSR/XeSS generated frames report NA or 0 for CPUBusy/CPUWait
+        // while DisplayedTime (> 0) holds the real interval shown on the VRR panel.
+        if (_ms < 0 && (double.IsNaN(ms) || ms == 0) && !double.IsNaN(disp) && disp > 0) ms = disp;
         if (double.IsNaN(ms) || ms <= 0) return null;
         int.TryParse(_pid >= 0 ? c[_pid] : "0", out var pid);
-        return new FrameSample(t, _app >= 0 ? c[_app] : "?", pid, ms, Num(c, _disp), _mode >= 0 ? c[_mode] : "", _swap >= 0 ? c[_swap] : "");
+        return new FrameSample(t, _app >= 0 ? c[_app] : "?", pid, ms, disp, _mode >= 0 ? c[_mode] : "", _swap >= 0 ? c[_swap] : "");
     }
 
     static double Num(string[] c, int i) =>
@@ -201,11 +213,19 @@ public sealed class StaticDarkTracker
 {
     public double ThresholdPct { get; init; } = 25;
     public double GraceSeconds { get; init; } = 1.5;
-    DateTime? _start, _lastAbove;
+    public double MaxSampleGapSeconds { get; init; } = 5.0;
+    DateTime? _start, _lastAbove, _lastSample;
 
-    public double Update(DateTime t, double staticDarkPct)
+    public double Update(DateTime t, double staticDarkPct, bool sampleOk = true)
     {
-        if (staticDarkPct >= ThresholdPct)
+        // A long gap between samples (monitoring was paused or the PC slept) starts a fresh count.
+        if (_lastSample is DateTime prev && (t - prev).TotalSeconds > MaxSampleGapSeconds)
+        {
+            _start = null; _lastAbove = null;
+        }
+        _lastSample = t;
+
+        if (sampleOk && staticDarkPct >= ThresholdPct)
         {
             _start ??= t;
             _lastAbove = t;

@@ -507,10 +507,11 @@ public class MainForm : Form
         all.Click += (_, _) =>
         {
             if (MessageBox.Show(this, "Put every setting back to how it was before FlickerGuard?", "Undo everything", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
-            _cfg.AutoProfiles = false; _chkAuto.Checked = false; _cfg.Save();
+            _cfg.AutoProfiles = false; _chkAuto.Checked = false;
+            _cfg.DesktopRefreshHz = 0; _activeProfileExe = null;
             Toast(Advisor.UndoAll(), "Everything restored");
-            // the driver no longer has the per-app caps / G-SYNC settings, so the profile table must not claim it does
-            foreach (var p in _cfg.Profiles) { p.FpsCap = 0; p.Vrr = "Default"; }
+            // the driver and profile watcher no longer apply per-app caps, refresh switches or G-SYNC overrides
+            foreach (var p in _cfg.Profiles) { p.RefreshHz = 0; p.FpsCap = 0; p.Vrr = "Default"; }
             _cfg.Save(); _vrrOverrideCache.Clear(); RefreshGrid();
             RefreshDriverState(); _display = DisplayManager.Resolve(_display?.DeviceName); FillRates();
         };
@@ -663,8 +664,12 @@ public class MainForm : Form
         if (data.Count > 600) { int step = data.Count / 600 + 1; data = data.Where((_, i) => i % step == 0).ToList(); }
         _cFps.SetData(data); _cRisk.SetData(data); _cFrame.SetData(data); _cDark.SetData(data);
         var last = _metrics.Last(60);
-        var app = last.LastOrDefault()?.App;
-        _hist.SetData(last.Where(x => x.App == app && x.Source.StartsWith("PresentMon")).SelectMany(x => x.RecentFrameMs.Take(Math.Max(1, (int)(x.Fps / 2)))));
+        // Keep showing the app/game you were just using when you click FlickerGuard to inspect the Dashboard
+        var app = last.LastOrDefault(x => !MetricsEngine.IsDesktop(x.App) && x.Source == "PresentMon")?.App
+               ?? last.LastOrDefault(x => !x.App.Equals("flickerguard.exe", StringComparison.OrdinalIgnoreCase))?.App
+               ?? last.LastOrDefault()?.App;
+        _hist.SetData(last.Where(x => x.App == app && x.Source.StartsWith("PresentMon"))
+            .SelectMany(x => RiskModel.NewestTickFrames(x.RecentFrameMs, x.Fps)));
     }
 
     /// <summary>Switch refresh rate while a profiled game is running.</summary>

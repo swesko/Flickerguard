@@ -167,11 +167,14 @@ public sealed class ScreenSampler : IDisposable
                 }
                 _bmp.UnlockBits(data);
                 // static share is measured over the sampled points only (FlickerGuard's own window excluded)
-                double staticPct = n == 0 ? 0 : RiskModel.StaticDarkPct(_prevLuma, _prevDark, curLuma, curDark) * curLuma.Length / n;
-                _prevLuma = curLuma; _prevDark = curDark;
-                Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true, Math.Min(100, staticPct));
+                if (n > 0)
+                {
+                    double staticPct = RiskModel.StaticDarkPct(_prevLuma, _prevDark, curLuma, curDark) * curLuma.Length / n;
+                    _prevLuma = curLuma; _prevDark = curDark;
+                    Last = new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true, Math.Min(100, staticPct));
+                }
             }
-            catch { Last = Last with { Ok = false }; }
+            catch { Last = Last with { Ok = false, StaticDarkPct = 0 }; }
             return Last;
         }
     }
