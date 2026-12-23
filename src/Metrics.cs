@@ -152,8 +152,8 @@ public sealed class MetricsEngine
 
         // ---- risk score ----
         t.MeanLuma = screen.MeanLuma; t.DarkGrayPct = screen.DarkGrayPct;
-        t.StaticDarkPct = screen.StaticDarkPct;
-        t.StaticDarkSec = _staticDark.Update(t.Time, screen.StaticDarkPct);
+        t.StaticDarkPct = screen.Ok ? screen.StaticDarkPct : 0;
+        t.StaticDarkSec = _staticDark.Update(t.Time, t.StaticDarkPct, screen.Ok);
         int flips;
         lock (HistoryLock)
             flips = RiskModel.CountLfcCrossings(History.Skip(Math.Max(0, History.Count - 10)).Select(h => h.LfcMultiplier).Append(t.LfcMultiplier));

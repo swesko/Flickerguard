@@ -218,7 +218,7 @@ public class Histogram : Control
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        int i = _plot.Width > 0 && _bins.Length > 0 ? (int)((e.X - _plot.Left) / (_plot.Width / (double)_bins.Length)) : -1;
+        int i = _plot.Width > 0 && _bins.Length > 0 ? Math.Clamp((int)((e.X - _plot.Left) / (_plot.Width / (double)_bins.Length)), 0, _bins.Length - 1) : -1;
         _hover = e.X >= _plot.Left && e.X <= _plot.Right ? i : -1; Invalidate();
     }
     protected override void OnMouseLeave(EventArgs e) { _hover = -1; Invalidate(); }
