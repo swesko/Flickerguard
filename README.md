@@ -26,7 +26,7 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 
 ## How to run it
 
-1. Copy **`FlickerGuard.exe`** anywhere, for example `C:\Tools\FlickerGuard\`.
+1. Download the latest `FlickerGuard-vX.Y.Z-win-x64.zip` from [Releases](https://github.com/swesko/Flickerguard/releases/latest), unzip it, and copy **`FlickerGuard.exe`** anywhere, for example `C:\Tools\FlickerGuard\`.
 2. Double-click it and click **Yes** when Windows asks for admin rights. Admin is needed to save NVIDIA settings and read frame times.
    - If Windows SmartScreen says "Windows protected your PC", click **More info → Run anyway**. This happens because the file isn't code-signed.
 3. *(Recommended)* For exact game frame times, get **Intel PresentMon** (free):
@@ -37,6 +37,15 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 4. Use your PC normally for about 30 seconds (the desktop, a game menu), then open **Fixes**.
 
 Nothing to install: the .exe contains everything it needs, including .NET.
+
+## New in v0.2.2
+
+- **Dark-gray share is more accurate:** bright saturated colors (pure blue or red) no longer count as dark gray, and FlickerGuard's own window is left out of the measurement.
+- **"Undo selected" keeps Game profiles in sync**, so an undone setting can't be re-applied by accident.
+- **No more false risk spikes every 30 seconds** for apps with G-SYNC turned off.
+- **Frame-doubling (LFC) and FPS-cap advice respect 60/120 Hz** and games running under 70 fps.
+- **New: static dark-gray detection.** It measures how long a big dark-gray area stays unchanged (`static_dark_pct`, `static_dark_s` in the CSV) and explains OLED near-black crush when it lasts 45 s or more.
+- **Downloads:** every `v*` tag now publishes a GitHub Release with the Windows zip.
 
 ## New in v0.2.1 (bug-fix release)
 - Slow desktop apps (like Claude while idle) are measured from their own frames instead of the desktop's.
