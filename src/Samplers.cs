@@ -106,7 +106,7 @@ public sealed class DwmSampler
     }
 }
 
-public record ScreenStats(double MeanLuma, double DarkGrayPct, double BlackPct, double BrightPct, bool Ok);
+public record ScreenStats(double MeanLuma, double DarkGrayPct, double BlackPct, double BrightPct, bool Ok, double StaticDarkPct = 0);
 
 /// <summary>
 /// Takes a small screenshot of the monitor and measures how much of it is dark gray.
@@ -118,6 +118,7 @@ public sealed class ScreenSampler : IDisposable
     readonly object _gate = new();
     Bitmap _bmp;
     bool _disposed;
+    byte[] _prevLuma; bool[] _prevDark;   // previous coarse grid, to find static dark-gray areas
     public ScreenStats Last { get; private set; } = new(0, 0, 0, 0, false);
 
     public ScreenStats Sample(Rectangle bounds, int darkMax, Rectangle? ignoreScreenRect = null)
@@ -142,6 +143,8 @@ public sealed class ScreenSampler : IDisposable
                 var data = _bmp.LockBits(new Rectangle(0, 0, _bmp.Width, _bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
                 long n = 0, dark = 0, black = 0, bright = 0; double sum = 0;
                 const int step = 6;
+                int gw = (data.Width + step - 1) / step, gh = (data.Height + step - 1) / step;
+                var curLuma = new byte[gw * gh]; var curDark = new bool[gw * gh];
                 unsafe
                 {
                     for (int y = 0; y < data.Height; y += step)
@@ -150,18 +153,23 @@ public sealed class ScreenSampler : IDisposable
                         for (int x = 0; x < data.Width; x += step)
                         {
                             if (localIgnore is Rectangle skip && skip.Contains(x, y)) continue;
+                            int gi = (y / step) * gw + (x / step);
                             byte* px = row + x * 4;
                             byte b = px[0], gr = px[1], r = px[2];
                             double l = RiskModel.PixelLuma(r, gr, b);
                             sum += l; n++;
+                            curLuma[gi] = (byte)Math.Min(255, l + 0.5);
                             if (l < 4) black++;
-                            else if (RiskModel.IsDarkGrayPixel(r, gr, b, darkMax)) dark++;
+                            else if (RiskModel.IsDarkGrayPixel(r, gr, b, darkMax)) { dark++; curDark[gi] = true; }
                             else if (l > 180) bright++;
                         }
                     }
                 }
                 _bmp.UnlockBits(data);
-                Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true);
+                // static share is measured over the sampled points only (FlickerGuard's own window excluded)
+                double staticPct = n == 0 ? 0 : RiskModel.StaticDarkPct(_prevLuma, _prevDark, curLuma, curDark) * curLuma.Length / n;
+                _prevLuma = curLuma; _prevDark = curDark;
+                Last = n == 0 ? Last : new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true, Math.Min(100, staticPct));
             }
             catch { Last = Last with { Ok = false }; }
             return Last;

@@ -255,3 +255,62 @@ public class DarkGrayAndCapTests
         Assert.Equal(55, RiskModel.SuggestSteadyFpsCap(medFps: 60, p10Fps: 56, maxHz: 60));
     }
 }
+
+public class StaticDarkTests
+{
+    static (byte[], bool[]) Grid(int n, byte luma, bool dark) =>
+        (Enumerable.Repeat(luma, n).ToArray(), Enumerable.Repeat(dark, n).ToArray());
+
+    [Fact]
+    public void Unchanged_dark_gray_is_fully_static()
+    {
+        var (l, d) = Grid(100, 20, true);
+        Assert.Equal(100, RiskModel.StaticDarkPct(l, d, l, d));
+    }
+
+    [Fact]
+    public void Small_brightness_wobble_still_counts_but_real_change_does_not()
+    {
+        var (pl, pd) = Grid(100, 20, true);
+        var (cl, cd) = Grid(100, 22, true);
+        Assert.Equal(100, RiskModel.StaticDarkPct(pl, pd, cl, cd));
+        var (ml, md) = Grid(100, 30, true);
+        Assert.Equal(0, RiskModel.StaticDarkPct(pl, pd, ml, md));
+    }
+
+    [Fact]
+    public void Bright_or_missing_or_resized_grids_are_not_static()
+    {
+        var (bl, bd) = Grid(100, 200, false);
+        Assert.Equal(0, RiskModel.StaticDarkPct(bl, bd, bl, bd));
+        var (l, d) = Grid(100, 20, true);
+        Assert.Equal(0, RiskModel.StaticDarkPct(null, null, l, d));
+        var (sl, sd) = Grid(50, 20, true);
+        Assert.Equal(0, RiskModel.StaticDarkPct(sl, sd, l, d));
+    }
+
+    [Fact]
+    public void Tracker_counts_seconds_and_survives_short_dips()
+    {
+        var tr = new StaticDarkTracker();
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0);
+        double s = 0;
+        for (int i = 0; i <= 120; i++) s = tr.Update(t0.AddSeconds(i * 0.5), 60); // 60 s static
+        Assert.Equal(60, s, 1);
+        s = tr.Update(t0.AddSeconds(60.5), 5);   // one 0.5 s dip (mouse twitch)
+        s = tr.Update(t0.AddSeconds(61), 60);
+        Assert.Equal(61, s, 1);
+    }
+
+    [Fact]
+    public void Tracker_resets_after_real_change()
+    {
+        var tr = new StaticDarkTracker();
+        var t0 = new DateTime(2026, 1, 1, 12, 0, 0);
+        for (int i = 0; i <= 60; i++) tr.Update(t0.AddSeconds(i * 0.5), 60);
+        tr.Update(t0.AddSeconds(31), 0);
+        tr.Update(t0.AddSeconds(32), 0);
+        Assert.Equal(0, tr.Update(t0.AddSeconds(33), 0));
+        Assert.Equal(0, tr.Update(t0.AddSeconds(33.5), 60));
+    }
+}
