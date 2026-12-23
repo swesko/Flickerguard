@@ -19,6 +19,8 @@ public class Tick
     public double WindowsHz;        // refresh rate set in Windows (max for VRR)
     public double MeanLuma;
     public double DarkGrayPct;
+    public double StaticDarkPct;    // % of screen that is dark gray and has not changed since the last sample
+    public double StaticDarkSec;    // how long a big static dark-gray area has been on screen
     public bool Fullscreen;
     public bool VrrLikely;
     public double Risk;             // 0..100 flicker risk
@@ -46,6 +48,7 @@ public class Tick
 /// </summary>
 public sealed class MetricsEngine
 {
+    readonly StaticDarkTracker _staticDark = new();
     readonly ConcurrentQueue<FrameSample> _incoming = new();
     readonly List<FrameSample> _frames = new();
     public readonly List<Tick> History = new();
@@ -149,6 +152,8 @@ public sealed class MetricsEngine
 
         // ---- risk score ----
         t.MeanLuma = screen.MeanLuma; t.DarkGrayPct = screen.DarkGrayPct;
+        t.StaticDarkPct = screen.StaticDarkPct;
+        t.StaticDarkSec = _staticDark.Update(t.Time, screen.StaticDarkPct);
         int flips;
         lock (HistoryLock)
             flips = RiskModel.CountLfcCrossings(History.Skip(Math.Max(0, History.Count - 10)).Select(h => h.LfcMultiplier).Append(t.LfcMultiplier));
@@ -200,7 +205,7 @@ public sealed class CsvLogger : IDisposable
             {
                 FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
                 _w = new StreamWriter(FilePath) { AutoFlush = true };
-                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio");
+                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s");
             }
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _w.WriteLine(string.Join(",",
@@ -209,7 +214,8 @@ public sealed class CsvLogger : IDisposable
                 t.WindowsHz.ToString("0", ci), t.PanelHzEst.ToString("0", ci), t.LfcMultiplier, t.Fullscreen ? 1 : 0, t.VrrLikely ? 1 : 0,
                 t.MeanLuma.ToString("0.0", ci), t.DarkGrayPct.ToString("0.0", ci), t.Risk.ToString("0.0", ci), Q(t.RiskWhy),
                 t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
-                t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci)));
+                t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci),
+                t.StaticDarkPct.ToString("0.0", ci), t.StaticDarkSec.ToString("0", ci)));
         }
     }
 

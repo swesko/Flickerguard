@@ -102,6 +102,22 @@ public static class RiskModel
         return Math.Clamp(lowRaw, 30, ceiling);
     }
 
+    /// <summary>
+    /// Share (0..100 %) of sampled points that are dark gray now AND were dark gray with almost the same
+    /// brightness in the previous sample: a static dark-gray area (e.g. a game menu nobody touches).
+    /// Grids of different size (resolution change) count as "nothing static".
+    /// </summary>
+    public static double StaticDarkPct(byte[] prevLuma, bool[] prevDark, byte[] curLuma, bool[] curDark, int tolerance = 2)
+    {
+        if (prevLuma == null || prevDark == null || curLuma == null || curDark == null) return 0;
+        int n = curLuma.Length;
+        if (n == 0 || prevLuma.Length != n || prevDark.Length != n || curDark.Length != n) return 0;
+        int still = 0;
+        for (int i = 0; i < n; i++)
+            if (curDark[i] && prevDark[i] && Math.Abs(curLuma[i] - prevLuma[i]) <= tolerance) still++;
+        return 100.0 * still / n;
+    }
+
     /// <summary>Counts real crossings of the doubling point (doubling on <-> off), not 31x -> 32x changes at idle.</summary>
     public static int CountLfcCrossings(IEnumerable<int> multipliers)
     {
@@ -174,4 +190,30 @@ public sealed class PresentMonCsv
 
     static double Num(string[] c, int i) =>
         i >= 0 && i < c.Length && double.TryParse(c[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : double.NaN;
+}
+
+/// <summary>
+/// Counts how long (seconds) a large static dark-gray area has stayed on screen without a break.
+/// OLED panels dim static content over 30-90 s (anti burn-in), which can crush near-black grays into a
+/// growing dark patch. Short dips below the threshold (under <see cref="GraceSeconds"/>) don't reset the timer.
+/// </summary>
+public sealed class StaticDarkTracker
+{
+    public double ThresholdPct { get; init; } = 25;
+    public double GraceSeconds { get; init; } = 1.5;
+    DateTime? _start, _lastAbove;
+
+    public double Update(DateTime t, double staticDarkPct)
+    {
+        if (staticDarkPct >= ThresholdPct)
+        {
+            _start ??= t;
+            _lastAbove = t;
+        }
+        else if (_lastAbove is DateTime la && (t - la).TotalSeconds > GraceSeconds)
+        {
+            _start = null; _lastAbove = null;
+        }
+        return _start is DateTime s0 && _lastAbove is DateTime l ? (l - s0).TotalSeconds : 0;
+    }
 }

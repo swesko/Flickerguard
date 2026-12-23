@@ -167,6 +167,20 @@ public static class Advisor
                 Link = PresentMonUrl
             });
 
+        // 7b) A big dark-gray area that hasn't changed for a long time -> OLED static dimming can crush near-black
+        var staticTicks = recent.Where(t => t.StaticDarkSec > 0).ToList();
+        double longestStatic = recent.Count > 0 ? recent.Max(t => t.StaticDarkSec) : 0;
+        if (longestStatic >= 45 && staticTicks.Count > 0 && staticTicks.Average(t => t.StaticDarkPct) >= 25)
+            list.Add(new Recommendation
+            {
+                Title = "Static dark-gray screen: near-black may crush",
+                Detail = $"About {staticTicks.Average(t => t.StaticDarkPct):0}% of the screen has been the same dark gray for {longestStatic:0} s. " +
+                         "OLED monitors slowly dim static images to protect against burn-in, and on dark grays this can look like a dark patch that grows, " +
+                         "then snaps back when the picture moves. This is not VRR flicker, so G-SYNC fixes won't change it. " +
+                         "Moving the mouse or the menu resets it. Check the monitor's static-image brightness protection settings (on LG: in the OSD under Picture or General).",
+                Priority = 55
+            });
+
         // 8) Always-useful tips
         list.Add(new Recommendation
         {
