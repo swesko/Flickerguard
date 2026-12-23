@@ -38,6 +38,14 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 
 Nothing to install: the .exe contains everything it needs, including .NET.
 
+## New in v0.2.3
+
+- **Fixes tab keeps its advice** while you read it, instead of going back to "Collecting data..." after ~30 s.
+- **Frame-time chart stays on your game** when you click FlickerGuard, and shows the newest frames.
+- **Static dark-gray timer** ignores paused or sleep time, failed screenshots, and time when FlickerGuard covers the whole screen.
+- **DLSS / FSR / XeSS Frame Generation frames** are no longer dropped with PresentMon 2.x.
+- **Undo everything** also clears per-game refresh switching, so closing FlickerGuard doesn't change the refresh rate again.
+
 ## New in v0.2.2
 
 - **Dark-gray share is more accurate:** bright saturated colors (pure blue or red) no longer count as dark gray, and FlickerGuard's own window is left out of the measurement.

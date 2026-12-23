@@ -173,6 +173,12 @@ public sealed class ScreenSampler : IDisposable
                     _prevLuma = curLuma; _prevDark = curDark;
                     Last = new ScreenStats(sum / n, 100.0 * dark / n, 100.0 * black / n, 100.0 * bright / n, true, Math.Min(100, staticPct));
                 }
+                else
+                {
+                    // FlickerGuard covers the whole screen: nothing else is visible, so nothing is "static".
+                    // Keep the previous grid (comparison resumes when the window moves away).
+                    Last = Last with { StaticDarkPct = 0 };
+                }
             }
             catch { Last = Last with { Ok = false, StaticDarkPct = 0 }; }
             return Last;
