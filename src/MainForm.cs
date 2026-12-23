@@ -36,7 +36,7 @@ public class MainForm : Form
     ComboBox _cbMonitor, _cbHz, _cbGsync, _cbDesktopHz;
     NumericUpDown _nCap;
     CheckBox _chkWinVrr, _chkAuto, _chkCsv;
-    Label _lblDriver;
+    Label _lblDriver, _lblLfc;
     DataGridView _grid;
     ListView _undoList;
     TextBox _tbPm, _tbPmArgs;
@@ -307,13 +307,22 @@ public class MainForm : Form
         _chkMpo.Click += (_, _) => Toast(WindowsMpo.SetDisabled(_chkMpo.Checked), _chkMpo.Checked ? "MPO off: restart Windows to apply" : "MPO back on: restart Windows to apply");
         page.Controls.Add(_chkMpo);
 
-        page.Controls.Add(H("Deeper fix: NVIDIA frame-doubling (LFC) point", 12f));
-        page.Controls.Add(P("NVIDIA's driver can start frame doubling at ~58-65 fps even though this monitor goes down to 48 Hz, so a game near 60 fps flips the panel between 60 and 120 Hz. " +
-                            "The free tool 'NVIDIA G-SYNC Tweaks' (by the author of NVIDIA Profile Inspector, Nov 2026) changes the hidden driver value that controls this, with its own backups. " +
-                            "FlickerGuard does not change that hidden value itself because it is undocumented."));
-        var link = MakeButton("Open NVIDIA G-SYNC Tweaks page");
-        link.Click += (_, _) => OpenUrl(Advisor.GsyncTweaksUrl);
-        page.Controls.Add(link);
+        page.Controls.Add(H("Frame-doubling fix (LFC): stop the 60/120 Hz flip", 12f));
+        page.Controls.Add(P("When a game runs near 60 fps, NVIDIA's driver keeps switching frame doubling on and off, so this 240 Hz OLED jumps between ~60 and ~120 Hz and dark grays flicker. " +
+                            "This fix tells the driver to double frames only below the monitor's VRR minimum (48 Hz), the same hidden setting NVIDIA G-SYNC Tweaks changes (credit: Orbmu2k's driver research). " +
+                            "It is undocumented by NVIDIA, applies to every monitor on this GPU, is saved on the Undo page, and only works after a display-driver restart (screens go black for a few seconds; close games and recording apps first) or a Windows restart."));
+        _lblLfc = P("Current: checking...");
+        _lblLfc.ForeColor = Theme.Text;
+        page.Controls.Add(_lblLfc);
+        var r5 = Row();
+        var lfcOn = MakeButton("Use lowest multiplier (fix)", 0, true);
+        lfcOn.Click += (_, _) => SetLfc(LfcModel.LowestMultiplier);
+        var lfcOff = MakeButton("NVIDIA default");
+        lfcOff.Click += (_, _) => SetLfc(null);
+        var lfcRestart = MakeButton("Restart display driver now");
+        lfcRestart.Click += (_, _) => RestartDisplayDriver();
+        r5.Controls.Add(lfcOn); r5.Controls.Add(lfcOff); r5.Controls.Add(lfcRestart);
+        page.Controls.Add(r5);
         FillRates();
         return page;
     }
@@ -343,6 +352,27 @@ public class MainForm : Form
 
     static void OpenUrl(string url) { try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { } }
 
+    void SetLfc(uint? value)
+    {
+        var err = NvidiaLfc.Set(value);
+        if (err == null) { _metrics.LfcSplit = value; _metrics.LfcSplitPending = true; NvidiaLfc.MarkPending(_cfg, true); }
+        Toast(err, value == null ? "Frame doubling back to NVIDIA default: restart the driver to apply" : "Frame-doubling fix saved: restart the driver to apply");
+        RefreshDriverState();
+    }
+
+    void RestartDisplayDriver()
+    {
+        if (MessageBox.Show(this, "Restart the NVIDIA display driver now?\n\nScreens go black for a few seconds. Close games, OBS and other recording apps first, or they may crash.\nFlickerGuard reopens itself afterwards.",
+                "Restart display driver", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        var err = NvidiaLfc.RestartDriver();
+        if (err != null) { Toast(err, ""); return; }
+        NvidiaLfc.MarkPending(_cfg, false);
+        AppPaths.Log("Display driver restarted; relaunching FlickerGuard");
+        // NVIDIA handles from before the restart are stale, so start fresh
+        try { Process.Start(new ProcessStartInfo(Environment.ProcessPath ?? Application.ExecutablePath) { UseShellExecute = true }); } catch { }
+        Application.Exit();
+    }
+
     void RefreshDriverState()
     {
         if (_lblDriver == null) return;
@@ -353,8 +383,18 @@ public class MainForm : Form
             var mpo = WindowsMpo.IsDisabled();
             var cap = NvidiaManager.GetGlobal(NvidiaManager.FRL_FPS);
             var win = WindowsVrr.Get("VRROptimizeEnable");
+            var lfc = NvidiaLfc.Get(out _);
+            bool lfcPending = NvidiaLfc.IsPending(_cfg);
             BeginInvoke(() =>
             {
+                _metrics.LfcSplit = lfc; _metrics.LfcSplitPending = lfcPending;
+                if (_lblLfc != null)
+                {
+                    int hz = _display?.RefreshHz ?? 240;
+                    var (e, r) = LfcModel.Thresholds(_cfg.VrrMinHz, hz, lfc ?? LfcModel.NvidiaDefault);
+                    _lblLfc.Text = "Current: " + LfcModel.Describe(lfc) + (lfcPending ? "  (waiting for a driver restart)" : "") +
+                                   (e > 0 ? $"\nOn {hz} Hz with a {_cfg.VrrMinHz} Hz minimum: doubling starts below {e:0.#} fps and stops above {r:0.#} fps." : "");
+                }
                 _metrics.NvidiaKnown = NvidiaManager.Available;
                 _metrics.GsyncMode = NvidiaManager.Available ? (mode ?? 1) : null; // driver default is "fullscreen only"
                 _metrics.GlobalCap = cap;
@@ -496,6 +536,7 @@ public class MainForm : Form
             {
                 if (it.Tag is not ChangeRecord rec) continue;
                 var err = Advisor.UndoOne(rec);
+                if (err == null && rec.Kind == "registry-lfc") NvidiaLfc.MarkPending(_cfg, true);
                 if (err == null && _cfg.SyncAfterUndo(rec)) profilesChanged = true;
                 Toast(err, "Undone: " + rec.Description);
             }
@@ -509,7 +550,9 @@ public class MainForm : Form
             if (MessageBox.Show(this, "Put every setting back to how it was before FlickerGuard?", "Undo everything", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             _cfg.AutoProfiles = false; _chkAuto.Checked = false;
             _cfg.DesktopRefreshHz = 0; _activeProfileExe = null;
-            Toast(Advisor.UndoAll(), "Everything restored");
+            bool hadLfc = UndoJournal.Items.Any(i => i.Kind == "registry-lfc");
+            Toast(Advisor.UndoAll(), hadLfc ? "Everything restored (restart the display driver or Windows for the frame-doubling change)" : "Everything restored");
+            if (hadLfc) NvidiaLfc.MarkPending(_cfg, true);
             // the driver and profile watcher no longer apply per-app caps, refresh switches or G-SYNC overrides
             foreach (var p in _cfg.Profiles) { p.RefreshHz = 0; p.FpsCap = 0; p.Vrr = "Default"; }
             _cfg.Save(); _vrrOverrideCache.Clear(); RefreshGrid();
@@ -531,6 +574,7 @@ public class MainForm : Form
                 "refresh" => rec.Original.GetValueOrDefault("hz") + " Hz",
                 "registry" => rec.Original.GetValueOrDefault("existed") == "True" ? rec.Original.GetValueOrDefault("raw") : "(not set)",
                 "registry-mpo" => rec.Original.GetValueOrDefault("existed") == "True" ? "OverlayTestMode=" + rec.Original.GetValueOrDefault("value") : "MPO on (not set)",
+                "registry-lfc" => rec.Original.GetValueOrDefault("existed") == "True" && uint.TryParse(rec.Original.GetValueOrDefault("value"), out var lv) ? LfcModel.Describe(lv) : LfcModel.Describe(null),
                 _ => rec.Original.GetValueOrDefault("had") == "True" && uint.TryParse(rec.Original.GetValueOrDefault("value"), out var v)
                     ? NvidiaManager.Describe(uint.Parse(rec.Original["id"]), v) : "(driver default)"
             };
@@ -570,7 +614,7 @@ public class MainForm : Form
         NumericUpDown N(int min, int max, int val) => new() { Minimum = min, Maximum = max, Value = Math.Clamp(val, min, max), Width = 70, BackColor = Theme.Surface2, ForeColor = Theme.Text };
         var r3 = Row();
         r3.Controls.Add(L("Monitor VRR minimum (Hz)")); r3.Controls.Add(_nVrrMin = N(20, 120, _cfg.VrrMinHz));
-        r3.Controls.Add(L("   NVIDIA frame-doubling starts below (fps)")); r3.Controls.Add(_nLfc = N(30, 120, _cfg.LfcThresholdHz));
+        r3.Controls.Add(L("   Frame doubling starts below (fps, non-NVIDIA only)")); r3.Controls.Add(_nLfc = N(30, 120, _cfg.LfcThresholdHz));
         r3.Controls.Add(L("   'Dark gray' = brightness up to (0-255)")); r3.Controls.Add(_nDark = N(10, 128, _cfg.DarkLumaMax));
         var saveT = MakeButton("Save"); saveT.Click += (_, _) => { _cfg.VrrMinHz = (int)_nVrrMin.Value; _cfg.LfcThresholdHz = (int)_nLfc.Value; _cfg.DarkLumaMax = (int)_nDark.Value; _cfg.Save(); Toast(null, "Saved"); };
         r3.Controls.Add(saveT);

@@ -237,3 +237,80 @@ public sealed class StaticDarkTracker
         return _start is DateTime s0 && _lastAbove is DateTime l ? (l - s0).TotalSeconds : 0;
     }
 }
+
+/// <summary>
+/// Model of how NVIDIA's driver picks the LFC (frame doubling) multiplier for a frame time, based on the
+/// reverse-engineering notes of NVIDIA G-SYNC Tweaks (docs/DRIVER-ANALYSIS.md, driver 621.12) for the hidden
+/// adapter value <c>vrrFrameSplitBehavior</c> (REG_DWORD, default 0x80000055):
+/// <list type="bullet">
+/// <item>bits 0-7: "stickiness" in % applied to the multiplier in use (85 = 15% bonus, 100 = neutral, 0 = never switch while it fits)</item>
+/// <item>bit 16 (0x10000): use the lowest multiplier that fits (doubling only below the monitor's VRR minimum)</item>
+/// <item>bit 17 (0x20000): no stickiness</item>
+/// </list>
+/// Default mode picks the multiplier whose frame time is closest to the middle of the monitor's VRR range.
+/// On a 240 Hz / 48 Hz panel that is ~60 fps, which is why games near 60 fps flip between ~60 and ~120 Hz.
+/// </summary>
+public static class LfcModel
+{
+    public const uint NvidiaDefault = 0x80000055;
+    public const uint LowestMultiplier = 0x80010055;
+    const uint LowestBit = 0x10000, NoStickyBit = 0x20000;
+
+    public static bool IsLowest(uint split) => (split & LowestBit) != 0;
+
+    public static string Describe(uint? split) => split switch
+    {
+        null => "NVIDIA default (not set)",
+        NvidiaDefault => "NVIDIA default",
+        uint s when IsLowest(s) => "Lowest multiplier (doubling only below the monitor's VRR minimum)",
+        uint s when (s & NoStickyBit) != 0 => $"Custom 0x{s:X8} (no stickiness)",
+        uint s => $"Custom 0x{s:X8} (stickiness {s & 0xFF}%)"
+    };
+
+    /// <summary>Multiplier the driver would use for <paramref name="fps"/>, given the multiplier currently in use.</summary>
+    public static int ChooseMultiplier(double fps, double minHz, double maxHz, uint split, int current = 1)
+    {
+        if (fps <= 0 || minHz <= 0 || maxHz <= minHz) return 1;
+        double t = 1000.0 / fps, tMin = 1000.0 / maxHz, tMax = 1000.0 / minHz;
+        if (t <= tMax) { if (IsLowest(split)) return 1; }
+        // valid multipliers: shown frame time t/n inside [tMin, tMax]
+        int first = Math.Max(1, (int)Math.Ceiling(t / tMax - 1e-9));
+        int last = Math.Max(first, (int)Math.Floor(t / tMin + 1e-9));
+        if (IsLowest(split)) return first;
+
+        double mid = (tMin + tMax) / 2;
+        bool sticky = (split & NoStickyBit) == 0;
+        double stick = (split & 0xFF) / 100.0;
+        int best = first; double bestCost = double.MaxValue;
+        for (int n = first; n <= last; n++)
+        {
+            double cost = Math.Abs(t / n - mid);
+            if (sticky && n == current) cost *= stick;
+            if (cost < bestCost - 1e-12) { bestCost = cost; best = n; }
+        }
+        return best;
+    }
+
+    /// <summary>
+    /// FPS where frame doubling switches on when FPS falls (engage) and off again when it rises (release),
+    /// found by simulating the driver. With the lowest-multiplier mode both are the monitor's VRR minimum.
+    /// </summary>
+    public static (double EngageFps, double ReleaseFps) Thresholds(double minHz, double maxHz, uint split)
+    {
+        if (maxHz < minHz * 1.5) return (0, 0); // no room for doubling (e.g. 60 Hz mode)
+        int m = 1; double engage = 0, release = 0;
+        for (double f = maxHz; f >= minHz * 0.5; f -= 0.05)
+        {
+            int n = ChooseMultiplier(f, minHz, maxHz, split, m);
+            if (m == 1 && n >= 2) { engage = f; m = n; break; }
+            m = n;
+        }
+        for (double f = engage; f <= maxHz; f += 0.05)
+        {
+            int n = ChooseMultiplier(f, minHz, maxHz, split, m);
+            if (n == 1) { release = f; break; }
+            m = n;
+        }
+        return (Math.Round(engage, 1), Math.Round(release, 1));
+    }
+}

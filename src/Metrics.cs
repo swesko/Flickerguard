@@ -16,6 +16,7 @@ public class Tick
     public double JitterPct;        // frame time variation (coefficient of variation, %)
     public double PanelHzEst;       // estimated real panel refresh (VRR follows fps; LFC doubles it at low fps)
     public int LfcMultiplier;       // 1 = no frame doubling, 2 = doubled, ...
+    public string LfcMode = "";     // NVIDIA frame-doubling mode the driver uses: default / lowest / 0x... (empty = not NVIDIA)
     public double WindowsHz;        // refresh rate set in Windows (max for VRR)
     public double MeanLuma;
     public double DarkGrayPct;
@@ -61,6 +62,10 @@ public sealed class MetricsEngine
     // VRR settings read from the driver (refreshed by the UI every few seconds)
     public uint? GlobalCap;                              // NVIDIA global Max Frame Rate (null = off/unknown)
     public bool NvidiaKnown;                             // driver settings could be read
+    /// <summary>The value the running driver actually uses (a pending change only counts after a driver restart).</summary>
+    public uint ActiveLfcSplit => LfcSplitPending ? LfcModel.NvidiaDefault : (LfcSplit ?? LfcModel.NvidiaDefault);
+    public uint? LfcSplit;                               // NVIDIA vrrFrameSplitBehavior (null = driver default)
+    public bool LfcSplitPending;                         // value changed but the driver has not been restarted yet
     public uint? GsyncMode;                              // 0 off, 1 fullscreen only, 2 fullscreen + windowed, null unknown
     public Func<string, (uint? mode, uint? state)> AppVrr = _ => (null, null);
 
@@ -141,10 +146,15 @@ public sealed class MetricsEngine
         t.GsyncMode = GsyncMode; t.AppMode = appMode; t.AppOverride = appState;
 
         // Estimated real panel refresh with VRR + LFC
+        t.LfcMode = !NvidiaKnown ? "" : LfcModel.IsLowest(ActiveLfcSplit) ? "lowest" : ActiveLfcSplit == LfcModel.NvidiaDefault ? "default" : $"0x{ActiveLfcSplit:X8}";
         double maxHz = Math.Max(60, t.WindowsHz);
         if (vrr && t.Fps > 1)
         {
-            int m = RiskModel.LfcMultiplier(t.Fps, cfg.LfcThresholdHz, maxHz);
+            int prev; lock (HistoryLock) prev = History.Count > 0 ? Math.Max(1, History[^1].LfcMultiplier) : 1;
+            // NVIDIA: model the driver's real choice (with hysteresis); other GPUs: simple threshold from Settings
+            int m = NvidiaKnown
+                ? LfcModel.ChooseMultiplier(t.Fps, cfg.VrrMinHz, maxHz, ActiveLfcSplit, prev)
+                : RiskModel.LfcMultiplier(t.Fps, cfg.LfcThresholdHz, maxHz);
             t.LfcMultiplier = m;
             t.PanelHzEst = Math.Min(maxHz, t.Fps * m);
         }
@@ -205,7 +215,7 @@ public sealed class CsvLogger : IDisposable
             {
                 FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
                 _w = new StreamWriter(FilePath) { AutoFlush = true };
-                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s");
+                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s,lfc_mode");
             }
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _w.WriteLine(string.Join(",",
@@ -215,7 +225,8 @@ public sealed class CsvLogger : IDisposable
                 t.MeanLuma.ToString("0.0", ci), t.DarkGrayPct.ToString("0.0", ci), t.Risk.ToString("0.0", ci), Q(t.RiskWhy),
                 t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
                 t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci),
-                t.StaticDarkPct.ToString("0.0", ci), t.StaticDarkSec.ToString("0", ci)));
+                t.StaticDarkPct.ToString("0.0", ci), t.StaticDarkSec.ToString("0", ci),
+                Q(t.LfcMode)));
         }
     }
 
