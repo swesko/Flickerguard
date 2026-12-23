@@ -354,3 +354,54 @@ public class StaticDarkTests
         Assert.Equal(new double[] { 16.7 }, RiskModel.NewestTickFrames(new double[] { 200.0, 180.0, 16.7 }, fps: 1.0).ToArray());
     }
 }
+
+public class LfcModelTests
+{
+    // Reference engage/release points published in NVIDIA G-SYNC Tweaks' DRIVER-ANALYSIS.md for the default value
+    [Theory]
+    [InlineData(120, 50.0, 52.8)]
+    [InlineData(144, 52.5, 55.5)]
+    [InlineData(240, 58.4, 61.6)]
+    [InlineData(360, 61.8, 65.2)]
+    public void Default_driver_thresholds_match_published_numbers(int maxHz, double engage, double release)
+    {
+        var (e, r) = LfcModel.Thresholds(48, maxHz, LfcModel.NvidiaDefault);
+        Assert.InRange(e, engage - 0.3, engage + 0.3);
+        Assert.InRange(r, release - 0.3, release + 0.3);
+    }
+
+    [Fact]
+    public void Lowest_multiplier_only_doubles_below_the_vrr_minimum()
+    {
+        Assert.Equal(1, LfcModel.ChooseMultiplier(55, 48, 240, LfcModel.LowestMultiplier, 2));
+        Assert.Equal(1, LfcModel.ChooseMultiplier(49, 48, 240, LfcModel.LowestMultiplier));
+        Assert.Equal(2, LfcModel.ChooseMultiplier(40, 48, 240, LfcModel.LowestMultiplier));
+        var (e, r) = LfcModel.Thresholds(48, 240, LfcModel.LowestMultiplier);
+        Assert.InRange(e, 47.5, 48.0);
+        Assert.InRange(r, 47.5, 48.1);
+    }
+
+    [Fact]
+    public void Default_at_55_fps_on_240hz_doubles_which_is_the_flicker_case()
+    {
+        Assert.Equal(2, LfcModel.ChooseMultiplier(55, 48, 240, LfcModel.NvidiaDefault, 1));
+        Assert.Equal(1, LfcModel.ChooseMultiplier(65, 48, 240, LfcModel.NvidiaDefault, 2));
+        // inside the hysteresis band the current multiplier is kept
+        Assert.Equal(1, LfcModel.ChooseMultiplier(60, 48, 240, LfcModel.NvidiaDefault, 1));
+        Assert.Equal(2, LfcModel.ChooseMultiplier(60, 48, 240, LfcModel.NvidiaDefault, 2));
+    }
+
+    [Fact]
+    public void No_doubling_room_at_60hz()
+    {
+        Assert.Equal((0.0, 0.0), LfcModel.Thresholds(48, 60, LfcModel.NvidiaDefault));
+    }
+
+    [Fact]
+    public void Describe_values()
+    {
+        Assert.Contains("default", LfcModel.Describe(null));
+        Assert.Contains("Lowest", LfcModel.Describe(LfcModel.LowestMultiplier));
+        Assert.Contains("stickiness 50%", LfcModel.Describe(0x80000032));
+    }
+}

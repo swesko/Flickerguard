@@ -21,7 +21,7 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
    - G-SYNC mode: off, fullscreen only, or fullscreen and windowed. Fullscreen only stops desktop and browser flicker.
    - Turn VRR off for one specific game (fixed refresh)
    - Turn off Windows' own "Variable refresh rate" for windowed games
-   - Points you to **NVIDIA G-SYNC Tweaks** (Nov 2026, by the author of NVIDIA Profile Inspector) for the deeper fix that moves the 60↔120 Hz frame-doubling point
+   - **Frame-doubling fix (LFC):** stops the 60↔120 Hz flip for games near 60 fps by making NVIDIA double frames only below the monitor's 48 Hz minimum (needs a display-driver restart, one button)
 5. **Undo page**: lists every change with its original value. "Undo everything" puts it all back.
 
 ## How to run it
@@ -37,6 +37,14 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 4. Use your PC normally for about 30 seconds (the desktop, a game menu), then open **Fixes**.
 
 Nothing to install: the .exe contains everything it needs, including .NET.
+
+## New in v0.2.4
+
+- **Built-in frame-doubling (LFC) fix.** NVIDIA's driver starts frame doubling at ~58 fps and stops at ~62 fps on a 240 Hz panel, so games near 60 fps flip the OLED between ~60 and ~120 Hz. FlickerGuard can now set the driver's hidden `vrrFrameSplitBehavior` value to "lowest multiplier" (`0x80010055`) so doubling only happens below the monitor's VRR minimum. It finds the right NVIDIA driver key (no guessing `0000`), saves the old value on the Undo page, and restarts the display driver for you with one button.
+- **Driver-accurate LFC model.** The panel-refresh estimate and risk score now simulate the driver's real choice, including its "stickiness", and reproduce the published switch points (240 Hz: on at 58.4 fps, off at 61.6 fps). When the fix is active they show the new behaviour.
+- **Advice card** for games sitting in the flip zone now applies the fix directly.
+- **CSV:** new `lfc_mode` column (`default` / `lowest`).
+- Credit: the driver behaviour comes from Orbmu2k's analysis in [NVIDIA G-SYNC Tweaks](https://github.com/Orbmu2k/NvidiaGsyncTweaks/blob/master/docs/DRIVER-ANALYSIS.md). FlickerGuard's code is its own.
 
 ## New in v0.2.3
 
@@ -74,7 +82,7 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 1. **G-SYNC: fullscreen only.** Fixes desktop, browser and launcher flicker.
 2. **Global cap of about 234 fps** (a few fps under 240). This is standard G-SYNC advice.
 3. **Per-game cap** for games whose menus or loading screens make FPS swing.
-4. If a game sits **around 55–68 fps**: cap it at 50, get it above 70, or use G-SYNC Tweaks.
+4. If a game sits **around 55–68 fps**: use the **frame-doubling fix** on the Fixes tab (then restart the driver with games closed), or cap it at 50.
 5. If one dark game or app still flickers: **G-SYNC off for that app**. For a game, turn V-Sync on in the game.
 6. Keep the monitor firmware up to date. Some flicker is built into OLED panels, and no software removes 100% of it.
 
@@ -92,7 +100,7 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 - "Panel refresh" is an **estimate**. Windows has no way to read the real panel Hz. Your monitor's OSD Hz counter is the real number.
 - Exclusive-fullscreen games may block the screenshot used for the dark-gray measurement. Borderless windowed works best.
 - A G-SYNC mode change applies to games started afterwards.
-- FlickerGuard doesn't change undocumented driver values itself. That is what G-SYNC Tweaks is for, and it has its own backups.
+- The frame-doubling fix writes an **undocumented** NVIDIA driver value. It applies to every monitor on the GPU, needs a driver restart (screens go black briefly; close games and recording apps first) and may stop working or change meaning in a future driver. A driver update or clean install can also reset it. Use Undo or "NVIDIA default" to remove it.
 
 ## Notes for collaborators
 
@@ -112,10 +120,11 @@ You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
 ## Code map
 | File | What it does |
 | --- | --- |
-| `src/RiskModel.cs` | Flicker-risk formula, VRR verdict, LFC math, PresentMon CSV parser (no Windows code, unit tested) |
+| `src/RiskModel.cs` | Flicker-risk formula, VRR verdict, LFC math (`LfcModel` simulates the driver), PresentMon CSV parser (no Windows code, unit tested) |
 | `src/Metrics.cs` | Turns live frames + screen samples into a `Tick` twice a second; CSV logger |
 | `src/Samplers.cs` | PresentMon process, DWM frame counter, screen darkness sampler |
 | `src/NvidiaManager.cs` | NVIDIA driver settings (DRS) read/write with undo |
+| `src/NvidiaLfc.cs` | Frame-doubling fix: finds each NVIDIA adapter's driver key via SetupAPI, writes `vrrFrameSplitBehavior` with undo, restarts the driver with pnputil |
 | `src/DisplayManager.cs`, `WindowsVrr.cs`, `WindowsMpo.cs` | Refresh rate, Windows VRR flag, MPO switch, all with undo |
 | `src/Advisor.cs` | Turns the last 30 s into suggested fixes; undo-all |
 | `src/Storage.cs` | Settings, game profiles, undo journal (`%LOCALAPPDATA%\FlickerGuard`) |

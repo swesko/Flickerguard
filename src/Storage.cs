@@ -124,6 +124,7 @@ public class AppSettings
     public bool CsvLogging { get; set; } = true;
     public int VrrMinHz { get; set; } = 48;              // bottom of the monitor's VRR range
     public int LfcThresholdHz { get; set; } = 62;        // NVIDIA often starts frame doubling ~58-65 fps
+    public string LfcPendingBoot { get; set; } = ""; // boot time when the LFC value was changed but the driver not yet restarted
     public int DarkLumaMax { get; set; } = 60;           // 0-255: pixels between 4 and this count as "dark gray"
     public List<AppProfile> Profiles { get; set; } = new();
 

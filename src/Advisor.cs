@@ -119,20 +119,25 @@ public static class Advisor
                 });
             }
 
-            // 4) Sitting around 55-68 fps -> NVIDIA LFC flips 60 <-> 120 Hz (only applies when maxHz has room to double)
-            if (maxHz >= cfg.LfcThresholdHz * 1.5 && medFps > 52 && medFps < cfg.LfcThresholdHz + 8)
+            // 4) FPS sits where NVIDIA's frame doubling (LFC) switches on and off -> panel flips ~60 <-> ~120 Hz
+            var (engage, release) = nv ? LfcModel.Thresholds(cfg.VrrMinHz, maxHz, m.ActiveLfcSplit) : (cfg.LfcThresholdHz - 4.0, cfg.LfcThresholdHz + 0.0);
+            bool lowestActive = nv && LfcModel.IsLowest(m.ActiveLfcSplit);
+            if (engage > 0 && !lowestActive && medFps > engage - 6 && medFps < release + 8)
+            {
+                bool pending = m.LfcSplitPending && LfcModel.IsLowest(m.LfcSplit ?? 0);
                 list.Add(new Recommendation
                 {
-                    Title = "FPS sits in the 60/120 Hz flip zone",
-                    Detail = $"{app} runs at about {medFps:0} fps. NVIDIA drivers often start frame doubling (LFC) around 58-65 fps, " +
-                             "so the panel keeps switching between ~60 Hz and ~120 Hz, which is a known cause of OLED flicker. " +
-                             "Fixes: cap at 50 fps (doubling always on) or lower settings to stay above 70 fps, or use the free " +
-                             "'NVIDIA G-SYNC Tweaks' tool (by the NVIDIA Profile Inspector author) to move the doubling point down to the monitor's 48 Hz minimum.",
+                    Title = pending ? "Frame-doubling fix is set: restart the driver to use it" : "FPS sits where NVIDIA frame doubling flips on and off",
+                    Detail = $"{app} runs at about {medFps:0} fps. With NVIDIA's default, frame doubling (LFC) switches on below ~{engage:0.#} fps and off above ~{release:0.#} fps " +
+                             $"on this {maxHz} Hz monitor, so the panel jumps between ~{medFps:0} Hz and ~{medFps * 2:0} Hz. OLEDs show that jump as gamma flicker. " +
+                             (nv ? $"FlickerGuard's frame-doubling fix makes the driver double only below the monitor's {cfg.VrrMinHz} Hz minimum. " +
+                                   "It applies after a display-driver restart (Fixes tab, close games first) or a Windows restart. Other option: cap the game at 50 fps."
+                                 : "Cap at 50 fps (doubling always on) or lower settings to stay above 70 fps."),
                     Priority = 85,
-                    ActionLabel = nv ? $"Cap {app} at 50 fps" : null,
-                    Apply = nv ? () => SaveProfile(cfg, app, p => p.FpsCap = 50) : null,
-                    Link = GsyncTweaksUrl
+                    ActionLabel = nv && !pending ? "Use frame-doubling fix (lowest multiplier)" : null,
+                    Apply = nv && !pending ? () => { var e = NvidiaLfc.Set(LfcModel.LowestMultiplier); if (e == null) { m.LfcSplit = LfcModel.LowestMultiplier; m.LfcSplitPending = true; NvidiaLfc.MarkPending(cfg, true); } return e; } : null,
                 });
+            }
 
             // 5) Dark + risky for a long time -> VRR off for this one app
             if (avgDark > 25 && avgRisk > 45 && nv)
@@ -241,6 +246,7 @@ public static class Advisor
                 "refresh" => DisplayManager.Restore(rec),
                 "registry" => WindowsVrr.Restore(rec),
                 "registry-mpo" => WindowsMpo.Restore(rec),
+                "registry-lfc" => NvidiaLfc.Restore(rec),
                 "drs-global" or "drs-app" => NvidiaManager.Restore(rec),
                 _ => null
             };
@@ -256,6 +262,7 @@ public static class Advisor
             "refresh" => DisplayManager.Restore(rec),
             "registry" => WindowsVrr.Restore(rec),
             "registry-mpo" => WindowsMpo.Restore(rec),
+            "registry-lfc" => NvidiaLfc.Restore(rec),
             _ => NvidiaManager.Restore(rec)
         };
         if (err == null) UndoJournal.Remove(rec.Key);
