@@ -2,6 +2,9 @@ name: build
 on:
   push:
   pull_request:
+
+permissions:
+  contents: write   # needed to publish a GitHub Release when a v* tag is pushed
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -25,3 +28,19 @@ jobs:
             LICENSE
             THIRD-PARTY-NOTICES.md
             README.md
+      - name: Zip release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $name = "FlickerGuard-${{ github.ref_name }}-win-x64.zip"
+          Compress-Archive -Path out/FlickerGuard.exe, LICENSE, THIRD-PARTY-NOTICES.md, README.md -DestinationPath $name
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: FlickerGuard-${{ github.ref_name }}-win-x64.zip
+          generate_release_notes: true
+          body: |
+            **Download:** `FlickerGuard-${{ github.ref_name }}-win-x64.zip` below. Unzip, run `FlickerGuard.exe` and allow admin rights.
+            Windows may say "Windows protected your PC" because the exe isn't code-signed: click **More info → Run anyway**.
+            For exact frame times, put the PresentMon console exe next to it (see README).
