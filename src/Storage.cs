@@ -140,4 +140,29 @@ public class AppSettings
 
     public void Save() =>
         File.WriteAllText(AppPaths.SettingsFile, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+
+    /// <summary>
+    /// Keeps Game profiles in sync when a single per-app NVIDIA setting is undone on the Changes / Undo tab.
+    /// Returns true if a profile row was updated.
+    /// </summary>
+    public bool SyncAfterUndo(ChangeRecord rec)
+    {
+        if (rec == null || rec.Kind != "drs-app") return false;
+        var exe = rec.Original.GetValueOrDefault("exe");
+        if (string.IsNullOrWhiteSpace(exe)) return false;
+        var p = Profiles.FirstOrDefault(x => x.Exe.Equals(exe, StringComparison.OrdinalIgnoreCase));
+        if (p == null || !uint.TryParse(rec.Original.GetValueOrDefault("id"), out var id)) return false;
+
+        bool had = rec.Original.GetValueOrDefault("had") == "True";
+        uint.TryParse(rec.Original.GetValueOrDefault("value"), out var val);
+
+        const uint FrlFps = 0x10835002;
+        const uint VrrMode = 0x1194F158;
+        const uint VrrAppOverride = 0x10A879CF;
+
+        if (id == FrlFps) { p.FpsCap = had ? (int)Math.Clamp(val, 0, 1000) : 0; return true; }
+        if (id == VrrMode) { p.Vrr = had && val == 0 ? "Off" : "Default"; return true; }
+        if (id == VrrAppOverride) { p.Vrr = had && val == 4 ? "FixedRefresh" : "Default"; return true; }
+        return false;
+    }
 }

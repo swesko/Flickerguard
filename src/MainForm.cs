@@ -95,7 +95,7 @@ public class MainForm : Form
         HandleCreated += (_, _) => Ui.DarkTitleBar(this);
 
         _pm = new PresentMonReader(_metrics.Clock, _metrics.AddFrame);
-        _metrics.AppVrr = exe => _vrrOverrideCache.TryGetValue(exe, out var v) ? v : (null, null);
+        _metrics.AppVrr = exe => _vrrOverrideCache.GetOrAdd(exe, k => (NvidiaManager.GetApp(k, NvidiaManager.VRR_MODE), NvidiaManager.GetApp(k, NvidiaManager.VRR_APP_OVERRIDE)));
         Shown += (_, _) =>
         {
             StartPresentMon();
@@ -491,8 +491,16 @@ public class MainForm : Form
         var one = MakeButton("Undo selected");
         one.Click += (_, _) =>
         {
+            bool profilesChanged = false;
             foreach (ListViewItem it in _undoList.SelectedItems)
-                if (it.Tag is ChangeRecord rec) Toast(Advisor.UndoOne(rec), "Undone: " + rec.Description);
+            {
+                if (it.Tag is not ChangeRecord rec) continue;
+                var err = Advisor.UndoOne(rec);
+                if (err == null && _cfg.SyncAfterUndo(rec)) profilesChanged = true;
+                Toast(err, "Undone: " + rec.Description);
+            }
+            if (profilesChanged) _cfg.Save();
+            _vrrOverrideCache.Clear(); RefreshGrid();
             RefreshDriverState(); _display = DisplayManager.Resolve(_display?.DeviceName); FillRates();
         };
         var all = MakeButton("Undo everything (back to how it was)"); all.Danger = true;
@@ -596,17 +604,16 @@ public class MainForm : Form
         if (_busy) return;
         _busy = true;
         var display = _display;
+        Rectangle? selfRect = Visible && WindowState != FormWindowState.Minimized ? Bounds : null;
         Task.Run(() =>
         {
             try
             {
-                var shot = display != null ? _screen.Sample(display.Bounds, _cfg.DarkLumaMax) : _screen.Last;
+                var shot = display != null ? _screen.Sample(display.Bounds, _cfg.DarkLumaMax, selfRect) : _screen.Last;
                 var tick = _metrics.Compute(shot, display, _cfg);
                 if (_cfg.CsvLogging) _csv.Write(tick);
-                // cache per-app G-SYNC override for the app in front (driver read, every few seconds)
-                if (!MetricsEngine.IsDesktop(tick.App) && !_vrrOverrideCache.ContainsKey(tick.App))
-                    _vrrOverrideCache[tick.App] = (NvidiaManager.GetApp(tick.App, NvidiaManager.VRR_MODE), NvidiaManager.GetApp(tick.App, NvidiaManager.VRR_APP_OVERRIDE));
-                BeginInvoke(() => { UpdateUi(tick); _busy = false; });
+                if (IsDisposed || !IsHandleCreated) { _busy = false; return; }
+                BeginInvoke(() => { if (!IsDisposed) UpdateUi(tick); _busy = false; });
             }
             catch (Exception ex) { AppPaths.Log("Tick failed: " + ex); _busy = false; }
         });
