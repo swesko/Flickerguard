@@ -40,6 +40,7 @@ public class Tick
     public double GpuMs = double.NaN;   // average GPU time per frame (NaN = PresentMon doesn't report it)
     public int SmartCap;            // cap set by the smart cap (0 = not active)
     public string SmartCapState = "";
+    public LightReading Light;      // brightness of the app in front (null = not read)
 }
 
 /// <summary>
@@ -231,7 +232,7 @@ public sealed class CsvLogger : IDisposable
             {
                 FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
                 _w = new StreamWriter(FilePath) { AutoFlush = true };
-                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s,lfc_mode,gpu_ms,smart_cap,smart_cap_state");
+                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s,lfc_mode,gpu_ms,smart_cap,smart_cap_state,hdr_on,peak_nits,avg_nits,peak_pct_of_sdr_white");
             }
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _w.WriteLine(string.Join(",",
@@ -242,7 +243,10 @@ public sealed class CsvLogger : IDisposable
                 t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
                 t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci),
                 t.StaticDarkPct.ToString("0.0", ci), t.StaticDarkSec.ToString("0", ci),
-                Q(t.LfcMode), double.IsNaN(t.GpuMs) ? "" : t.GpuMs.ToString("0.00", ci), t.SmartCap, Q(t.SmartCapState)));
+                Q(t.LfcMode), double.IsNaN(t.GpuMs) ? "" : t.GpuMs.ToString("0.00", ci), t.SmartCap, Q(t.SmartCapState),
+                t.Light == null ? "" : t.Light.Hdr ? "1" : "0",
+                t.Light is { Hdr: true } ? t.Light.Peak.ToString("0.0", ci) : "", t.Light is { Hdr: true } ? t.Light.Average.ToString("0.0", ci) : "",
+                t.Light is { Hdr: false } ? (100 * t.Light.Peak).ToString("0.0", ci) : ""));
         }
     }
 

@@ -10,6 +10,7 @@
     <Compile Include="../src/RiskModel.cs" Link="Src/RiskModel.cs" />
     <Compile Include="../src/Storage.cs" Link="Src/Storage.cs" />
     <Compile Include="../src/SmartCap.cs" Link="Src/SmartCap.cs" />
+    <Compile Include="../src/BrightnessModel.cs" Link="Src/BrightnessModel.cs" />
     <Compile Include="../src/AntiCheat.cs" Link="Src/AntiCheat.cs" />
   </ItemGroup>
   <ItemGroup>
