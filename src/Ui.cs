@@ -104,6 +104,8 @@ public class TabStrip : Control
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         Height = 52; BackColor = Theme.Bg; Font = new Font("Segoe UI Semibold", 10.5f); Cursor = Cursors.Hand;
     }
+    /// <summary>Where the last tab ends, to check that all tabs fit in the window.</summary>
+    public int ContentRight => _rects.Count == 0 ? 0 : _rects[^1].Right;
     public void Select(string name) { var i = Tabs.FindIndex(t => t.Name == name); if (i >= 0) { Selected = i; Invalidate(); TabChanged?.Invoke(name); } }
     protected override void OnMouseMove(MouseEventArgs e) { var i = _rects.FindIndex(r => r.Contains(e.Location)); if (i != _hover) { _hover = i; Invalidate(); } }
     protected override void OnMouseLeave(EventArgs e) { _hover = -1; Invalidate(); }

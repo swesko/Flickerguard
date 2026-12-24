@@ -18,7 +18,9 @@ static class SelfTest
         {
             ok = CheckReader(Say);
             using var main = new MainForm { StartPosition = FormStartPosition.Manual, Location = Point.Empty };
-            main.SavePages(folder);
+            var layout = main.SavePages(folder);
+            foreach (var problem in layout) Say("Layout: " + problem);
+            ok &= layout.Count == 0;
             Say("Tabs saved as pictures");
         }
         catch (Exception ex) { Say("FAILED: " + ex); ok = false; }
@@ -66,8 +68,9 @@ static class SelfTest
 public partial class MainForm
 {
     /// <summary>For the self test: fills the window with made-up data and saves every tab as a picture.</summary>
-    internal void SavePages(string folder)
+    internal List<string> SavePages(string folder)
     {
+        var problems = new List<string>();
         _demo = true;
         Show();
         var rnd = new Random(1);
@@ -95,5 +98,30 @@ public partial class MainForm
             DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
             bmp.Save(Path.Combine(folder, "tab-" + string.Concat(name.Where(char.IsLetterOrDigit)) + ".png"), ImageFormat.Png);
         }
+
+        // the new tab in the normal and the smallest window: does everything fit?
+        _tabs.Select("Brightness");
+        foreach (var size in new[] { Size, MinimumSize })
+        {
+            Size = size;
+            for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(60); }
+            if (_tabs.ContentRight > _tabs.Width) problems.Add($"window {size.Width}x{size.Height}: tabs need {_tabs.ContentRight} px, there are {_tabs.Width}");
+            var page = _pages["Brightness"];
+            void Check(Control c)
+            {
+                foreach (Control k in c.Controls)
+                {
+                    if (k is ScrollBar || !k.Visible) continue;
+                    if (k.Right > c.Width || k.Bottom > c.Height) problems.Add($"window {size.Width}x{size.Height}: {k.GetType().Name} '{k.Text}' {k.Bounds} sticks out of {c.GetType().Name} {c.Size}");
+                    if (k is not DataGridView and not NumericUpDown) Check(k);
+                }
+            }
+            Check(page);
+            if (_bars.Height < 150 || _lightGrid.Height < 80) problems.Add($"window {size.Width}x{size.Height}: chart {_bars.Height} px or table {_lightGrid.Height} px high is too small");
+            using var bmp = new Bitmap(Width, Height);
+            DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+            bmp.Save(Path.Combine(folder, $"brightness-{size.Width}x{size.Height}.png"), ImageFormat.Png);
+        }
+        return problems;
     }
 }

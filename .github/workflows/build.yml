@@ -26,6 +26,7 @@ jobs:
         run: |
           $p = Start-Process out/FlickerGuard.exe -ArgumentList '--selftest', "$PWD/selftest" -PassThru -Wait
           Get-Content selftest/selftest.txt
+          "::notice title=Self test::" + ((Get-Content selftest/selftest.txt) -join '%0A')   # readable on the pull request page
           exit $p.ExitCode
       - uses: actions/upload-artifact@v4
         if: always()
