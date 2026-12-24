@@ -19,6 +19,7 @@ public partial class MainForm
     Control BuildBrightness()
     {
         var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 5, Padding = new Padding(12), BackColor = Theme.Bg };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -54,8 +55,10 @@ public partial class MainForm
         r.Controls.Add(forget); r.Controls.Add(all);
         _lblLight = L(""); _lblLight.ForeColor = Theme.Text2; r.Controls.Add(_lblLight);
         root.Controls.Add(r, 0, 1);
-        root.Controls.Add(P("Shows the brightness of the picture a game sends, not light measured off the screen: an OLED dims large bright areas by itself. HDR values are real nits. " +
-                            "In SDR a game only sends 'percent of white', so nits are worked out from the white level you type above (it depends on your monitor's brightness setting).", 1250), 0, 2);
+        var help = P("Shows the brightness of the picture a game sends, not light measured off the screen: an OLED dims large bright areas by itself. HDR values are real nits. " +
+                            "In SDR a game only sends 'percent of white', so nits are worked out from the white level you type above (it depends on your monitor's brightness setting).", 1000);
+        root.SizeChanged += (_, _) => help.MaximumSize = new Size(Math.Max(300, root.Width - 40), 0);   // wrap to the window
+        root.Controls.Add(help, 0, 2);
 
         var charts = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = new Padding(0) };
         charts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); charts.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
