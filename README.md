@@ -38,6 +38,20 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 
 Nothing to install: the .exe contains everything it needs, including .NET.
 
+## New in v0.3.0
+
+- **Smart cap (experimental).** A frame cap that follows the game's load. It watches frame times and GPU time (PresentMon) twice a second:
+  - the game stops keeping up: the cap drops to just under what it can hold, within about a second
+  - the GPU has room again: the cap climbs in small steps, and waits longer after a raise that didn't work
+  - it never parks where NVIDIA switches frame doubling on and off
+  - a single hitch or a loading screen doesn't change it
+- **New Smart cap tab** with a per-game switch and a live chart of FPS against the cap.
+- **CSV:** new `gpu_ms`, `smart_cap` and `smart_cap_state` columns.
+- **Needs** [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download) 7.3.7 or newer, because its limiter accepts a new cap while the game runs. FlickerGuard changes only the frame limit in that game's RTSS profile and puts it back when the game closes.
+- **Limits:** it can't create frames, so sudden drops are shortened, not removed. It stays off with Frame Generation. It is not G-SYNC Pulsar, which needs special LCD backlight hardware.
+- **Anti-cheat safeguard.** RTSS hooks into games, and some anti-cheats block that. FlickerGuard opens RTSS only while a game you chose is running and closes it afterwards. It refuses, or switches off, when it sees a known online game, a running anti-cheat, or anti-cheat files in the game's folder. The list can't be complete, so there is also a "Never for this game" button. If you start RTSS yourself, FlickerGuard only warns you; it doesn't close it. For online games, use the fixed FPS cap on the Game profiles tab.
+- **Simulation only so far:** with a made-up game load (5 runs), refresh-rate movement fell by more than half and average FPS by about 16%. Real games will differ.
+
 ## New in v0.2.4
 
 - **Built-in frame-doubling (LFC) fix.** NVIDIA's driver starts frame doubling at ~58 fps and stops at ~62 fps on a 240 Hz panel, so games near 60 fps flip the OLED between ~60 and ~120 Hz. FlickerGuard can now set the driver's hidden `vrrFrameSplitBehavior` value to "lowest multiplier" (`0x80010055`) so doubling only happens below the monitor's VRR minimum. It finds the right NVIDIA driver key (no guessing `0000`), saves the old value on the Undo page, and restarts the display driver for you with one button.
@@ -124,6 +138,9 @@ You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
 | `src/Metrics.cs` | Turns live frames + screen samples into a `Tick` twice a second; CSV logger |
 | `src/Samplers.cs` | PresentMon process, DWM frame counter, screen darkness sampler |
 | `src/NvidiaManager.cs` | NVIDIA driver settings (DRS) read/write with undo |
+| `src/SmartCap.cs` | Smart-cap controller (no Windows code, tested against a simulated game) |
+| `src/AntiCheat.cs` | Which games the smart cap must leave alone (list, processes, files) |
+| `src/Rtss.cs` | Sets one game's RTSS frame limit, with undo; starts and stops the smart cap |
 | `src/NvidiaLfc.cs` | Frame-doubling fix: finds each NVIDIA adapter's driver key via SetupAPI, writes `vrrFrameSplitBehavior` with undo, restarts the driver with pnputil |
 | `src/DisplayManager.cs`, `WindowsVrr.cs`, `WindowsMpo.cs` | Refresh rate, Windows VRR flag, MPO switch, all with undo |
 | `src/Advisor.cs` | Turns the last 30 s into suggested fixes; undo-all |
