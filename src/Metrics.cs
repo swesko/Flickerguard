@@ -34,6 +34,12 @@ public class Tick
     public double SpikeRatio;       // worst 1% frame time / average
     public string RiskWhy = "";
     public double[] RecentFrameMs = Array.Empty<double>();
+    public int Pid;                 // process in front
+    public (double Ms, double GpuMs)[] NewFrames = Array.Empty<(double, double)>(); // the app's own frames since the last tick (for the smart cap)
+    public bool GeneratedFrames;    // DLSS / FSR / XeSS Frame Generation seen
+    public double GpuMs = double.NaN;   // average GPU time per frame (NaN = PresentMon doesn't report it)
+    public int SmartCap;            // cap set by the smart cap (0 = not active)
+    public string SmartCapState = "";
 }
 
 /// <summary>
@@ -50,6 +56,7 @@ public class Tick
 public sealed class MetricsEngine
 {
     readonly StaticDarkTracker _staticDark = new();
+    double _lastTickT;
     readonly ConcurrentQueue<FrameSample> _incoming = new();
     readonly List<FrameSample> _frames = new();
     public readonly List<Tick> History = new();
@@ -76,7 +83,8 @@ public sealed class MetricsEngine
 
     public Tick Compute(ScreenStats screen, DisplayInfo display, AppSettings cfg)
     {
-        double now = Clock.Elapsed.TotalSeconds;
+        double now = Clock.Elapsed.TotalSeconds, before = _lastTickT;
+        _lastTickT = now;
         Dwm.Sample(now);
         while (_incoming.TryDequeue(out var f)) _frames.Add(f);
         _frames.RemoveAll(f => f.T < now - 3);
@@ -108,7 +116,7 @@ public sealed class MetricsEngine
             source = desktop ? "PresentMon (desktop/DWM)" : "PresentMon (desktop/DWM, app sent no frames)";
         }
 
-        var t = new Tick { Time = DateTime.Now, T = now, App = exe, Fullscreen = fullscreen, WindowsHz = display?.RefreshHz ?? Dwm.NominalHz };
+        var t = new Tick { Time = DateTime.Now, T = now, App = exe, Fullscreen = fullscreen, WindowsHz = display?.RefreshHz ?? Dwm.NominalHz, Pid = (int)pid };
         if (win.Count >= 2)
         {
             // what the panel follows under VRR is when frames are SHOWN; use display-change times when PresentMon gives them
@@ -123,6 +131,14 @@ public sealed class MetricsEngine
             t.JitterPct = cv;
             t.RecentFrameMs = ms;
             t.Source = source;
+            if (source == "PresentMon")
+            {
+                var fresh = win.Where(f => f.T > before).ToList();
+                t.NewFrames = fresh.Where(f => !f.Generated).Select(f => (f.FrameMs, f.GpuMs)).ToArray();
+                t.GeneratedFrames = win.Count(f => f.Generated) * 10 > win.Count;
+                var gpu = win.Where(f => !double.IsNaN(f.GpuMs) && f.GpuMs > 0).Select(f => f.GpuMs).ToList();
+                if (gpu.Count > 0) t.GpuMs = gpu.Average();
+            }
         }
         else
         {
@@ -215,7 +231,7 @@ public sealed class CsvLogger : IDisposable
             {
                 FilePath = Path.Combine(AppPaths.Logs, $"session_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
                 _w = new StreamWriter(FilePath) { AutoFlush = true };
-                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s,lfc_mode");
+                _w.WriteLine("time,app,source,fps,frame_ms,frame_p99_ms,jitter_pct,windows_hz,panel_hz_est,lfc_multiplier,fullscreen,vrr_likely,mean_luma,dark_gray_pct,risk,risk_reason,gsync_mode,app_gsync_mode,app_vrr_override,present_mode,vrr_state,vrr_factor,spike_ratio,static_dark_pct,static_dark_s,lfc_mode,gpu_ms,smart_cap,smart_cap_state");
             }
             var ci = System.Globalization.CultureInfo.InvariantCulture;
             _w.WriteLine(string.Join(",",
@@ -226,7 +242,7 @@ public sealed class CsvLogger : IDisposable
                 t.GsyncMode?.ToString() ?? "", t.AppMode?.ToString() ?? "", t.AppOverride?.ToString() ?? "", Q(t.PresentMode), Q(t.VrrState),
                 t.VrrFactor.ToString("0.00", ci), t.SpikeRatio.ToString("0.0", ci),
                 t.StaticDarkPct.ToString("0.0", ci), t.StaticDarkSec.ToString("0", ci),
-                Q(t.LfcMode)));
+                Q(t.LfcMode), double.IsNaN(t.GpuMs) ? "" : t.GpuMs.ToString("0.00", ci), t.SmartCap, Q(t.SmartCapState)));
         }
     }
 

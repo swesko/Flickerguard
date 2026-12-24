@@ -405,3 +405,26 @@ public class LfcModelTests
         Assert.Contains("stickiness 50%", LfcModel.Describe(0x80000032));
     }
 }
+
+public class PresentMonGpuTests
+{
+    [Fact]
+    public void Reads_gpu_time_and_marks_generated_frames()
+    {
+        var csv = new PresentMonCsv();
+        csv.TryHeader("Application,ProcessID,SwapChainAddress,PresentMode,CPUBusy,CPUWait,GPUBusy,DisplayedTime");
+        var real = csv.Parse("game.exe,7,0x1,Hardware: Independent Flip,4,6,8.5,10", 1);
+        Assert.Equal(8.5, real.GpuMs); Assert.False(real.Generated);
+        Assert.True(csv.Parse("game.exe,7,0x1,Hardware: Independent Flip,NA,NA,NA,5", 1).Generated);
+    }
+
+    [Fact]
+    public void Frame_type_column_wins_and_missing_gpu_is_nan()
+    {
+        var csv = new PresentMonCsv();
+        csv.TryHeader("Application,ProcessID,FrameType,MsBetweenPresents");
+        Assert.False(csv.Parse("game.exe,7,Application,8", 1).Generated);
+        Assert.True(csv.Parse("game.exe,7,NVIDIA DLSS-G,8", 1).Generated);
+        Assert.True(double.IsNaN(csv.Parse("game.exe,7,Application,8", 1).GpuMs));
+    }
+}

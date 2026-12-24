@@ -1,7 +1,8 @@
 namespace FlickerGuard;
 
 /// <summary>One frame reported by PresentMon.</summary>
-public record FrameSample(double T, string App, int Pid, double FrameMs, double DisplayMs, string PresentMode, string SwapChain);
+public record FrameSample(double T, string App, int Pid, double FrameMs, double DisplayMs, string PresentMode, string SwapChain,
+    double GpuMs = double.NaN, bool Generated = false);
 
 /// <summary>
 /// The flicker-risk math, kept free of any Windows code so it can be unit tested on any OS.
@@ -165,7 +166,7 @@ public static class RiskModel
 /// <summary>Reads PresentMon's CSV. Column names differ between PresentMon 1.x and 2.x, so several are tried.</summary>
 public sealed class PresentMonCsv
 {
-    int _app = -1, _pid = -1, _ms = -1, _busy = -1, _wait = -1, _disp = -1, _mode = -1, _swap = -1, _cols;
+    int _app = -1, _pid = -1, _ms = -1, _busy = -1, _wait = -1, _disp = -1, _mode = -1, _swap = -1, _gpu = -1, _type = -1, _cols;
     public bool HasHeader { get; private set; }
     public int Columns => _cols;
 
@@ -180,6 +181,7 @@ public sealed class PresentMonCsv
         _busy = Find("CPUBusy"); _wait = Find("CPUWait");
         _disp = Find("MsBetweenDisplayChange", "DisplayedTime");
         _mode = Find("PresentMode"); _swap = Find("SwapChainAddress");
+        _gpu = Find("GPUBusy", "MsGPUBusy", "msGPUActive", "GPUTime", "MsGPUTime"); _type = Find("FrameType");
         _cols = h.Length; HasHeader = true;
         return true;
     }
@@ -194,10 +196,12 @@ public sealed class PresentMonCsv
         if (double.IsNaN(ms) && _busy >= 0 && _wait >= 0) ms = Num(c, _busy) + Num(c, _wait);
         // In PresentMon 2.x (_ms < 0), DLSS/FSR/XeSS generated frames report NA or 0 for CPUBusy/CPUWait
         // while DisplayedTime (> 0) holds the real interval shown on the VRR panel.
-        if (_ms < 0 && (double.IsNaN(ms) || ms == 0) && !double.IsNaN(disp) && disp > 0) ms = disp;
+        bool generated = _type >= 0 && c[_type].Trim() is var ft && ft != "" && ft != "NA"
+            && !ft.Equals("Application", StringComparison.OrdinalIgnoreCase) && !ft.Equals("Repeated", StringComparison.OrdinalIgnoreCase);
+        if (_ms < 0 && (double.IsNaN(ms) || ms == 0) && !double.IsNaN(disp) && disp > 0) { ms = disp; generated = true; }
         if (double.IsNaN(ms) || ms <= 0) return null;
         int.TryParse(_pid >= 0 ? c[_pid] : "0", out var pid);
-        return new FrameSample(t, _app >= 0 ? c[_app] : "?", pid, ms, disp, _mode >= 0 ? c[_mode] : "", _swap >= 0 ? c[_swap] : "");
+        return new FrameSample(t, _app >= 0 ? c[_app] : "?", pid, ms, disp, _mode >= 0 ? c[_mode] : "", _swap >= 0 ? c[_swap] : "", Num(c, _gpu), generated);
     }
 
     static double Num(string[] c, int i) =>

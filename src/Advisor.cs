@@ -247,6 +247,7 @@ public static class Advisor
                 "registry" => WindowsVrr.Restore(rec),
                 "registry-mpo" => WindowsMpo.Restore(rec),
                 "registry-lfc" => NvidiaLfc.Restore(rec),
+                "rtss-cap" => Rtss.Restore(rec),
                 "drs-global" or "drs-app" => NvidiaManager.Restore(rec),
                 _ => null
             };
@@ -263,6 +264,7 @@ public static class Advisor
             "registry" => WindowsVrr.Restore(rec),
             "registry-mpo" => WindowsMpo.Restore(rec),
             "registry-lfc" => NvidiaLfc.Restore(rec),
+            "rtss-cap" => Rtss.Restore(rec),
             _ => NvidiaManager.Restore(rec)
         };
         if (err == null) UndoJournal.Remove(rec.Key);

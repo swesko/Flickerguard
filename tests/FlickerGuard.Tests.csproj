@@ -9,6 +9,7 @@
   <ItemGroup>
     <Compile Include="../src/RiskModel.cs" Link="Src/RiskModel.cs" />
     <Compile Include="../src/Storage.cs" Link="Src/Storage.cs" />
+    <Compile Include="../src/SmartCap.cs" Link="Src/SmartCap.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />

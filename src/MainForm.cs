@@ -9,6 +9,7 @@ public class MainForm : Form
     readonly ScreenSampler _screen = new();
     readonly CsvLogger _csv = new();
     PresentMonReader _pm;
+    readonly SmartCapRunner _smartCap = new();
     readonly System.Windows.Forms.Timer _timer = new() { Interval = 500 };
     bool _busy;
     DisplayInfo _display;
@@ -36,7 +37,9 @@ public class MainForm : Form
     ComboBox _cbMonitor, _cbHz, _cbGsync, _cbDesktopHz;
     NumericUpDown _nCap;
     CheckBox _chkWinVrr, _chkAuto, _chkCsv;
-    Label _lblDriver, _lblLfc;
+    Label _lblDriver, _lblLfc, _lblSmart, _lblSmartApps;
+    LineChart _cSmart;
+    ComboBox _cbSmart;
     DataGridView _grid;
     ListView _undoList;
     TextBox _tbPm, _tbPmArgs;
@@ -71,13 +74,14 @@ public class MainForm : Form
         {
             _timer.Enabled = !_timer.Enabled;
             _pm.Paused = !_timer.Enabled; // frames would otherwise pile up in memory while paused
+            _smartCap.SetEnabled(_timer.Enabled); // nobody would adjust the cap while paused
             startStop.Text = _timer.Enabled ? "Pause monitoring" : "Resume monitoring";
         };
         header.Controls.Add(startStop, 2, 0);
 
         _tabs.Tabs.AddRange(new[]
         {
-            new TabStrip.Tab("Dashboard", "\uE9D2"), new TabStrip.Tab("Fixes", "\uE90F"), new TabStrip.Tab("Game profiles", "\uE7FC"),
+            new TabStrip.Tab("Dashboard", "\uE9D2"), new TabStrip.Tab("Fixes", "\uE90F"), new TabStrip.Tab("Smart cap", "\uEC4A"), new TabStrip.Tab("Game profiles", "\uE7FC"),
             new TabStrip.Tab("Changes / Undo", "\uE7A7"), new TabStrip.Tab("Setup", "\uE713")
         });
         _tabs.TabChanged += ShowPage;
@@ -87,6 +91,7 @@ public class MainForm : Form
 
         _pages["Dashboard"] = BuildDashboard();
         _pages["Fixes"] = BuildFixes();
+        _pages["Smart cap"] = BuildSmartCap();
         _pages["Game profiles"] = BuildProfiles();
         _pages["Changes / Undo"] = BuildUndo();
         _pages["Setup"] = BuildSetup();
@@ -99,6 +104,7 @@ public class MainForm : Form
         Shown += (_, _) =>
         {
             StartPresentMon();
+            Task.Run(SmartCapRunner.RestoreLeftovers).ContinueWith(_ => { if (!IsDisposed && IsHandleCreated) BeginInvoke(RefreshUndo); });
             Task.Run(() => { _ = NvidiaManager.Available; BeginInvoke(RefreshDriverState); });
             _timer.Start();
         };
@@ -127,6 +133,7 @@ public class MainForm : Form
     {
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == name;
         if (name == "Changes / Undo") RefreshUndo();
+        if (name == "Smart cap") RefreshSmartCap();
         if (name == "Fixes") { RefreshDriverState(); RefreshAdvice(); }
     }
 
@@ -436,6 +443,73 @@ public class MainForm : Form
     }
 
     // ---------------- Profiles ----------------
+    Control BuildSmartCap()
+    {
+        var root = new TableLayoutPanel { ColumnCount = 1, RowCount = 2, Padding = new Padding(12), BackColor = Theme.Bg };
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var top = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, Margin = new Padding(8, 0, 0, 8) };
+        top.Controls.Add(H("Smart cap (experimental)", 14f));
+        top.Controls.Add(P("Moves a game's FPS cap with its load. When the game stops keeping up, the cap drops within about a second. When the GPU has room again, it climbs in small steps. " +
+                           "Even frame times keep the refresh rate, and dark grays, steadier. It costs some FPS, and it can't hide a sudden stutter.", 1100));
+        top.Controls.Add(P("Needs PresentMon and RivaTuner Statistics Server (RTSS, free) running. RTSS hooks into the game, so leave this off in online games whose anti-cheat forbids overlays. " +
+                           "The game's own RTSS limit comes back when the game closes.", 1100));
+        var r = Row();
+        _cbSmart = Combo(300); _cbSmart.DropDownStyle = ComboBoxStyle.DropDown;
+        _cbSmart.DropDown += (_, _) =>
+        {
+            var seen = _metrics.Last(1800).Select(t => t.App).Where(a => !MetricsEngine.IsDesktop(a)).Concat(_cfg.SmartCapApps).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(a => a).ToArray();
+            var cur = _cbSmart.Text; _cbSmart.Items.Clear(); _cbSmart.Items.AddRange(seen); _cbSmart.Text = cur;
+        };
+        string Exe()
+        {
+            var x = (_cbSmart.Text ?? "").Trim().ToLowerInvariant();
+            if (x == "" || x.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) { MessageBox.Show(this, "Pick or type a game, for example cyberpunk2077.exe"); return null; }
+            return x.EndsWith(".exe") ? x : x + ".exe";
+        }
+        var on = MakeButton("Turn on for this game", 0, true); on.Click += (_, _) => { if (Exe() is string x) SetSmartCap(x, true); };
+        var off = MakeButton("Turn off"); off.Click += (_, _) => { if (Exe() is string x) SetSmartCap(x, false); };
+        var start = MakeButton("Start RTSS"); start.Click += (_, _) => Toast(Rtss.Start(), "RTSS started");
+        var get = MakeButton("Get RTSS"); get.Click += (_, _) => OpenUrl(Rtss.DownloadUrl);
+        r.Controls.AddRange(new Control[] { _cbSmart, on, off, start, get });
+        top.Controls.Add(r);
+        _lblSmartApps = P("", 1100); top.Controls.Add(_lblSmartApps);
+        _lblSmart = P("", 1100); _lblSmart.ForeColor = Theme.Text; top.Controls.Add(_lblSmart);
+        root.Controls.Add(top, 0, 0);
+        _cSmart = new LineChart
+        {
+            Title = "FPS vs. smart cap", Unit = "fps", Dock = DockStyle.Fill, Margin = new Padding(4),
+            SeriesList =
+            {
+                new Series { Name = "FPS", Color = Theme.Blue, Value = t => t.Fps, Format = "0" },
+                new Series { Name = "Smart cap (0 = off)", Color = Theme.Orange, Value = t => t.SmartCap, Format = "0" }
+            }
+        };
+        root.Controls.Add(_cSmart, 0, 1);
+        return root;
+    }
+
+    void SetSmartCap(string exe, bool on)
+    {
+        if (string.IsNullOrEmpty(exe)) return;
+        var list = _cfg.SmartCapApps.Where(a => !a.Equals(exe, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (on) list.Add(exe);
+        _cfg.SmartCapApps = list; _cfg.Save();
+        if (!on) _smartCap.Stop();
+        Toast(null, on ? $"Smart cap on for {exe}" : $"Smart cap off for {exe}");
+        RefreshSmartCap();
+    }
+
+    void RefreshSmartCap()
+    {
+        if (_cSmart == null) return;
+        _lblSmartApps.Text = "On for: " + (_cfg.SmartCapApps.Count == 0 ? "no games" : string.Join(", ", _cfg.SmartCapApps));
+        _lblSmart.Text = "Now: " + _smartCap.Status;
+        var lim = SmartCapLimits.For(_display?.RefreshHz ?? 60, _cfg.VrrMinHz, _metrics.ActiveLfcSplit);
+        _cSmart.Bands.Clear();
+        if (lim.AvoidTo > lim.AvoidFrom) _cSmart.Bands.Add(new Band { From = lim.AvoidFrom, To = lim.AvoidTo, Color = Theme.Warning, Label = "Cap never stops here (frame doubling)" });
+        _cSmart.SetData(_metrics.Last(120));
+    }
+
     Control BuildProfiles()
     {
         var page = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true, Padding = new Padding(20), BackColor = Theme.Bg };
@@ -535,6 +609,11 @@ public class MainForm : Form
             foreach (ListViewItem it in _undoList.SelectedItems)
             {
                 if (it.Tag is not ChangeRecord rec) continue;
+                if (rec.Kind == "rtss-cap")
+                {
+                    SetSmartCap(rec.Original.GetValueOrDefault("exe"), false);
+                    if (!UndoJournal.Has(rec.Key)) continue;
+                }
                 var err = Advisor.UndoOne(rec);
                 if (err == null && rec.Kind == "registry-lfc") NvidiaLfc.MarkPending(_cfg, true);
                 if (err == null && _cfg.SyncAfterUndo(rec)) profilesChanged = true;
@@ -550,6 +629,7 @@ public class MainForm : Form
             if (MessageBox.Show(this, "Put every setting back to how it was before FlickerGuard?", "Undo everything", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
             _cfg.AutoProfiles = false; _chkAuto.Checked = false;
             _cfg.DesktopRefreshHz = 0; _activeProfileExe = null;
+            _cfg.SmartCapApps = new(); _smartCap.Stop();
             bool hadLfc = UndoJournal.Items.Any(i => i.Kind == "registry-lfc");
             Toast(Advisor.UndoAll(), hadLfc ? "Everything restored (restart the display driver or Windows for the frame-doubling change)" : "Everything restored");
             if (hadLfc) NvidiaLfc.MarkPending(_cfg, true);
@@ -574,6 +654,7 @@ public class MainForm : Form
                 "refresh" => rec.Original.GetValueOrDefault("hz") + " Hz",
                 "registry" => rec.Original.GetValueOrDefault("existed") == "True" ? rec.Original.GetValueOrDefault("raw") : "(not set)",
                 "registry-mpo" => rec.Original.GetValueOrDefault("existed") == "True" ? "OverlayTestMode=" + rec.Original.GetValueOrDefault("value") : "MPO on (not set)",
+                "rtss-cap" => rec.Original.GetValueOrDefault("limit") is string rl && rl != "0" ? $"RTSS limit {rl}" : "no RTSS limit",
                 "registry-lfc" => rec.Original.GetValueOrDefault("existed") == "True" && uint.TryParse(rec.Original.GetValueOrDefault("value"), out var lv) ? LfcModel.Describe(lv) : LfcModel.Describe(null),
                 _ => rec.Original.GetValueOrDefault("had") == "True" && uint.TryParse(rec.Original.GetValueOrDefault("value"), out var v)
                     ? NvidiaManager.Describe(uint.Parse(rec.Original["id"]), v) : "(driver default)"
@@ -656,6 +737,7 @@ public class MainForm : Form
             {
                 var shot = display != null ? _screen.Sample(display.Bounds, _cfg.DarkLumaMax, selfRect) : _screen.Last;
                 var tick = _metrics.Compute(shot, display, _cfg);
+                _smartCap.Update(tick, _cfg, _metrics, display?.RefreshHz ?? 60);
                 if (_cfg.CsvLogging) _csv.Write(tick);
                 if (IsDisposed || !IsHandleCreated) { _busy = false; return; }
                 BeginInvoke(() => { if (!IsDisposed) UpdateUi(tick); _busy = false; });
@@ -699,6 +781,7 @@ public class MainForm : Form
         _tRisk.Set($"{t.Risk:0}  {lbl}", t.RiskWhy, c);
         _why.Text = "Why: " + t.RiskWhy;
         if (_pages["Dashboard"].Visible) UpdateCharts();
+        if (_pages["Smart cap"].Visible) RefreshSmartCap();
     }
 
     void UpdateCharts()
@@ -754,6 +837,7 @@ public class MainForm : Form
         _timer.Stop();
         if (_activeProfileExe != null && _display != null && _startupHz > 0)
             DisplayManager.SetRefreshRate(_display.DeviceName, _cfg.DesktopRefreshHz > 0 ? _cfg.DesktopRefreshHz : _startupHz);
+        _smartCap.SetEnabled(false);
         _pm?.Dispose(); _csv.Dispose(); _screen.Dispose();
     }
 }
