@@ -17,6 +17,7 @@ public static class AppPaths
     public static string Logs { get { var p = Path.Combine(Root, "logs"); Directory.CreateDirectory(p); return p; } }
     public static string UndoFile => Path.Combine(Root, "undo-journal.json");
     public static string SettingsFile => Path.Combine(Root, "settings.json");
+    public static string BrightnessFile => Path.Combine(Root, "brightness.json");
     public static string AppLog => Path.Combine(Root, "app.log");
 
     public static void Log(string msg)
@@ -128,6 +129,8 @@ public class AppSettings
     public int DarkLumaMax { get; set; } = 60;           // 0-255: pixels between 4 and this count as "dark gray"
     public List<string> SmartCapApps { get; set; } = new();   // games the smart cap may control (replace the list, never edit it in place)
     public List<string> SmartCapNever { get; set; } = new();  // the player's own "never" list, on top of the built-in one
+    public bool BrightnessOn { get; set; }               // read the brightness of the app in front
+    public int SdrWhiteNits { get; set; } = 200;         // how bright the monitor shows white in SDR (its OSD brightness decides; Windows can't tell)
     public List<AppProfile> Profiles { get; set; } = new();
 
     public static AppSettings Load()

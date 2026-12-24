@@ -20,6 +20,18 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: '8.0.x' }
       - run: dotnet publish src/FlickerGuard.csproj -c Release -o out
+      - name: Self test (brightness reader on a real Windows desktop, pictures of every tab)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $p = Start-Process out/FlickerGuard.exe -ArgumentList '--selftest', "$PWD/selftest" -PassThru -Wait
+          Get-Content selftest/selftest.txt
+          exit $p.ExitCode
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selftest
+          path: selftest
       - uses: actions/upload-artifact@v4
         with:
           name: FlickerGuard-win-x64
@@ -39,6 +51,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: FlickerGuard-${{ github.ref_name }}-win-x64.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}   # v0.4.0-alpha.1 and v0.4.0-beta.1 never show up as "latest"
           generate_release_notes: true
           body: |
             **Download:** `FlickerGuard-${{ github.ref_name }}-win-x64.zip` below. Unzip, run `FlickerGuard.exe` and allow admin rights.

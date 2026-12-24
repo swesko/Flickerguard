@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace FlickerGuard;
 
-public class MainForm : Form
+public partial class MainForm : Form
 {
     readonly AppSettings _cfg = AppSettings.Load();
     readonly MetricsEngine _metrics = new();
@@ -63,7 +63,7 @@ public class MainForm : Form
         header.Controls.Add(logo, 0, 0); header.SetRowSpan(logo, 2);
         var titleRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0), BackColor = Theme.Bg };
         titleRow.Controls.Add(new Label { Text = "FlickerGuard", Font = new Font("Segoe UI Semibold", 17f), ForeColor = Theme.Text, AutoSize = true, Margin = new Padding(0, 0, 8, 0) });
-        titleRow.Controls.Add(new Label { Text = "OLED VRR flicker monitor & fixer  ·  v" + typeof(MainForm).Assembly.GetName().Version.ToString(3), Font = new Font("Segoe UI", 9.5f), ForeColor = Theme.Text2, AutoSize = true, Margin = new Padding(0, 10, 0, 0) });
+        titleRow.Controls.Add(new Label { Text = "OLED VRR flicker monitor & fixer  ·  v" + AppVersion, Font = new Font("Segoe UI", 9.5f), ForeColor = Theme.Text2, AutoSize = true, Margin = new Padding(0, 10, 0, 0) });
         titleRow.Controls.Add(_status);
         header.Controls.Add(titleRow, 1, 0);
         var pills = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 2, 0, 0), BackColor = Theme.Bg };
@@ -81,7 +81,7 @@ public class MainForm : Form
 
         _tabs.Tabs.AddRange(new[]
         {
-            new TabStrip.Tab("Dashboard", "\uE9D2"), new TabStrip.Tab("Fixes", "\uE90F"), new TabStrip.Tab("Smart cap", "\uEC4A"), new TabStrip.Tab("Game profiles", "\uE7FC"),
+            new TabStrip.Tab("Dashboard", "\uE9D2"), new TabStrip.Tab("Fixes", "\uE90F"), new TabStrip.Tab("Smart cap", "\uEC4A"), new TabStrip.Tab("Brightness", "\uE706"), new TabStrip.Tab("Game profiles", "\uE7FC"),
             new TabStrip.Tab("Changes / Undo", "\uE7A7"), new TabStrip.Tab("Setup", "\uE713")
         });
         _tabs.TabChanged += ShowPage;
@@ -92,6 +92,7 @@ public class MainForm : Form
         _pages["Dashboard"] = BuildDashboard();
         _pages["Fixes"] = BuildFixes();
         _pages["Smart cap"] = BuildSmartCap();
+        _pages["Brightness"] = BuildBrightness();
         _pages["Game profiles"] = BuildProfiles();
         _pages["Changes / Undo"] = BuildUndo();
         _pages["Setup"] = BuildSetup();
@@ -103,6 +104,7 @@ public class MainForm : Form
         _metrics.AppVrr = exe => _vrrOverrideCache.GetOrAdd(exe, k => (NvidiaManager.GetApp(k, NvidiaManager.VRR_MODE), NvidiaManager.GetApp(k, NvidiaManager.VRR_APP_OVERRIDE)));
         Shown += (_, _) =>
         {
+            if (_demo) return;
             StartPresentMon();
             Task.Run(SmartCapRunner.RestoreLeftovers).ContinueWith(_ => { if (!IsDisposed && IsHandleCreated) BeginInvoke(RefreshUndo); });
             Task.Run(() => { _ = NvidiaManager.Available; BeginInvoke(RefreshDriverState); });
@@ -113,6 +115,9 @@ public class MainForm : Form
     }
 
     // ---------------- helpers ----------------
+    /// <summary>For example "0.4.0-alpha.1" (without the build code .NET adds after a +).</summary>
+    static string AppVersion => Application.ProductVersion.Split('+')[0];
+
     static FButton MakeButton(string text, int width = 0, bool primary = false)
     {
         var b = new FButton(text, primary);
@@ -133,6 +138,7 @@ public class MainForm : Form
     {
         foreach (var kv in _pages) kv.Value.Visible = kv.Key == name;
         if (name == "Changes / Undo") RefreshUndo();
+        if (name == "Brightness") RefreshBrightness();
         if (name == "Smart cap") RefreshSmartCap();
         if (name == "Fixes") { RefreshDriverState(); RefreshAdvice(); }
     }
@@ -756,6 +762,7 @@ public class MainForm : Form
             {
                 var shot = display != null ? _screen.Sample(display.Bounds, _cfg.DarkLumaMax, selfRect) : _screen.Last;
                 var tick = _metrics.Compute(shot, display, _cfg);
+                tick.Light = ReadBrightness(display);
                 _smartCap.Update(tick, _cfg, _metrics, display?.RefreshHz ?? 60);
                 if (_cfg.CsvLogging) _csv.Write(tick);
                 if (IsDisposed || !IsHandleCreated) { _busy = false; return; }
@@ -802,6 +809,7 @@ public class MainForm : Form
         _tRisk.Set($"{t.Risk:0}  {lbl}", t.RiskWhy, c);
         _why.Text = "Why: " + t.RiskWhy;
         if (_pages["Dashboard"].Visible) UpdateCharts();
+        if (_pages["Brightness"].Visible) RefreshBrightness();
         if (_pages["Smart cap"].Visible) RefreshSmartCap();
     }
 
@@ -859,6 +867,6 @@ public class MainForm : Form
         if (_activeProfileExe != null && _display != null && _startupHz > 0)
             DisplayManager.SetRefreshRate(_display.DeviceName, _cfg.DesktopRefreshHz > 0 ? _cfg.DesktopRefreshHz : _startupHz);
         _smartCap.SetEnabled(false);
-        _pm?.Dispose(); _csv.Dispose(); _screen.Dispose();
+        _pm?.Dispose(); _csv.Dispose(); _screen.Dispose(); _light.Dispose(); _lightLog.Save();
     }
 }

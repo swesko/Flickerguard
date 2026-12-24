@@ -24,6 +24,16 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
    - **Frame-doubling fix (LFC):** stops the 60↔120 Hz flip for games near 60 fps by making NVIDIA double frames only below the monitor's 48 Hz minimum (needs a display-driver restart, one button)
 5. **Undo page**: lists every change with its original value. "Undo everything" puts it all back.
 
+## Versions: stable, pre-release and alpha
+
+| Branch | What it's for |
+| --- | --- |
+| `main` | Stable. Tested on a real PC. |
+| `pre-release` | The next stable version, being tested. Tags look like `v0.3.0-beta.1`. |
+| `alpha` | New ideas first. Expect rough edges. Tags look like `v0.4.0-alpha.1`. |
+
+Work moves in one direction: `alpha`, then `pre-release`, then `main`. Tags with a dash are published as pre-releases, so they never replace the latest stable download.
+
 ## How to run it
 
 1. Download the latest `FlickerGuard-vX.Y.Z-win-x64.zip` from [Releases](https://github.com/swesko/Flickerguard/releases/latest), unzip it, and copy **`FlickerGuard.exe`** anywhere, for example `C:\Tools\FlickerGuard\`.
@@ -37,6 +47,16 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
 4. Use your PC normally for about 30 seconds (the desktop, a game menu), then open **Fixes**.
 
 Nothing to install: the .exe contains everything it needs, including .NET.
+
+## New in v0.4.0-alpha.1
+
+- **New Brightness tab: peak brightness per game or app, in SDR and HDR.** Press **Start reading** and play. It keeps the highest peak, the usual peak and the whole-picture brightness for each game, with a live chart, a bar chart to compare games, and a hint such as "sends more than the screen reports" or "the game probably runs in SDR".
+- **No other software needed.** It reads the picture through Windows' own screen-capture interface (DXGI Desktop Duplication). Nothing is put into the game. Only numbers are saved, never the picture.
+- **HDR values are nits.** In SDR a game only sends "percent of white", so nits are an estimate based on the SDR white level you type in.
+- **It measures the picture sent to the monitor, not the light coming off it.** An OLED dims large bright areas by itself, so the screen can show less. The "reported peak" is what the monitor tells Windows, and some monitors report it wrongly.
+- The peak is the level that only 0.01% of the pixels go above, so a stray pixel doesn't set the record.
+- **CSV:** new `hdr_on`, `peak_nits`, `avg_nits` (HDR) and `peak_pct_of_sdr_white` (SDR) columns.
+- **To check on a real PC:** HDR readings, and whether reading changes how G-SYNC behaves. Reading is off until you press the button, and `present_mode` in the CSV shows a change.
 
 ## New in v0.3.0
 
