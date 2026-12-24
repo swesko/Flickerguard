@@ -58,6 +58,20 @@ public static class Rtss
         catch (Exception ex) { return "Could not start RTSS: " + ex.Message; }
     }
 
+    /// <summary>Close RTSS. Only called when FlickerGuard itself started it.</summary>
+    public static string Close()
+    {
+        string err = null;
+        foreach (var name in new[] { "RTSS", "RTSSHooksLoader64" }) // the loader is RTSS's own helper
+            foreach (var p in Process.GetProcessesByName(name))
+                using (p)
+                    try { if (!(p.CloseMainWindow() && p.WaitForExit(1500))) { p.Kill(); p.WaitForExit(1500); } }
+                    catch (Exception ex) { if (Alive(p)) err = "Could not close RTSS: " + ex.Message; }
+        return err;
+    }
+
+    static bool Alive(Process p) { try { return !p.HasExited; } catch { return false; } }
+
     static string Load()
     {
         if (_update != null) return null;
@@ -166,7 +180,12 @@ public sealed class SmartCapRunner
     readonly SmartCapController _c = new();
     string _exe, _error;
     int _pid, _applied;
-    bool _enabled = true;
+    bool _enabled = true, _startedRtss;
+    double _nextGuard, _nextStart;
+    string _protected, _refused;
+    readonly Dictionary<string, string> _scanned = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Set while a protected game runs and RTSS, which FlickerGuard didn't start, is still open.</summary>
+    public string Warning { get; private set; }
     double _ownCap, _retryAt;
     public string Status { get; private set; } = "No game chosen yet";
 
@@ -175,6 +194,13 @@ public sealed class SmartCapRunner
         lock (_gate)
         {
             if (!_enabled) return;
+            if (t.T >= _nextGuard) { _nextGuard = t.T + 1.5; Guard(cfg, t.T); }
+            if (_protected != null)
+            {
+                Status = $"Off: {_protected} is running." + (Warning != null ? " " + Warning : " RTSS is closed.");
+                t.SmartCapState = Status;
+                return;
+            }
             bool front = cfg.SmartCapApps.Any(a => a.Equals(t.App, StringComparison.OrdinalIgnoreCase));
             if (_exe != null && (!cfg.SmartCapApps.Any(a => a.Equals(_exe, StringComparison.OrdinalIgnoreCase)) || !Alive(_pid) || (front && t.Pid != _pid)))
                 End();
@@ -183,6 +209,7 @@ public sealed class SmartCapRunner
                 Status = _exe != null ? $"{_exe} is in the background: cap kept at {_applied} fps" : cfg.SmartCapApps.Count == 0 ? "No game chosen yet" : "Waiting for a chosen game";
                 return;
             }
+            if (_refused != null) { t.SmartCapState = Status = _refused; return; }
             if (t.T < _retryAt) { t.SmartCapState = Status = _error; return; }
             string blocked = Rtss.FindDir() == null ? "RTSS is not installed"
                 : !Rtss.IsRunning() ? "RTSS is not running"
@@ -216,11 +243,72 @@ public sealed class SmartCapRunner
         }
     }
 
+    /// <summary>
+    /// Anti-cheat safeguard. Looks at every running program, not just the one in front:
+    /// a protected game switches everything off, and RTSS only runs while an allowed, chosen game runs.
+    /// </summary>
+    void Guard(AppSettings cfg, double now)
+    {
+        var names = new List<string>();
+        foreach (var p in Process.GetProcesses()) using (p) { try { names.Add(p.ProcessName); } catch { } }
+
+        string found = AntiCheat.FindRunning(names, cfg.SmartCapNever);
+        string chosen = cfg.SmartCapApps.FirstOrDefault(a => names.Any(n => a.Equals(n + ".exe", StringComparison.OrdinalIgnoreCase)));
+        _refused = null;
+        if (found == null && chosen != null && CheckFolder(chosen) is string ac)
+            _refused = $"Off for {chosen}: it uses {ac}";
+
+        if (found != null && _protected == null) AppPaths.Log("Smart cap safeguard: " + found);
+        _protected = found;
+        if (found != null || _refused != null || chosen == null)
+        {
+            if (found != null || _refused != null) End();
+            if (_startedRtss)
+            {
+                End();
+                var err = Rtss.Close();
+                if (err == null) _startedRtss = false; else AppPaths.Log(err);
+            }
+            Warning = (found != null || _refused != null) && names.Contains("RTSS", StringComparer.OrdinalIgnoreCase) && Rtss.IsRunning()
+                ? "RTSS is still open. Close it before you play." : null;
+            if (_refused != null && Warning != null) _refused += ". " + Warning;
+            return;
+        }
+        Warning = null;
+        if (now >= _nextStart && !names.Contains("RTSS", StringComparer.OrdinalIgnoreCase) && Rtss.FindDir() != null)
+        {
+            _nextStart = now + 20; // if RTSS fails to stay open, don't keep launching it
+            if (Rtss.Start() is string err) AppPaths.Log(err); else _startedRtss = true;
+        }
+    }
+
+    /// <summary>Anti-cheat shipped with a running game, or null. Can't be checked = treated as protected.</summary>
+    string CheckFolder(string exe)
+    {
+        if (_scanned.TryGetValue(exe, out var known)) return known;
+        string result = "a protection that stops FlickerGuard from checking it", path = null;
+        foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe)))
+            using (p) try { path ??= p.MainModule?.FileName; } catch { }
+        if (path != null) result = AntiCheat.ScanGameFolder(path);
+        else return result; // may just be starting up: ask again next time
+        return _scanned[exe] = result;
+    }
+
+    /// <summary>Why this game can't be chosen, or null. Used when the player turns the smart cap on.</summary>
+    public string WhyNot(string exe, AppSettings cfg)
+    {
+        if (AntiCheat.KnownGame(exe, cfg.SmartCapNever) is string g) return g;
+        var ps = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(exe));
+        foreach (var p in ps) p.Dispose();
+        if (ps.Length == 0) return null; // not running: checked before RTSS is started for it
+        lock (_gate) return CheckFolder(exe);
+    }
+
     /// <summary>Restore RTSS for the current game.</summary>
     public void Stop() { lock (_gate) End(); }
 
     /// <summary>False while monitoring is paused or the app closes: a measurement still in flight must not set a cap again.</summary>
-    public void SetEnabled(bool on) { lock (_gate) { _enabled = on; if (!on) End(); } }
+    public void SetEnabled(bool on) { lock (_gate) { _enabled = on; if (on) return; End(); if (_startedRtss && Rtss.Close() == null) _startedRtss = false; } }
 
     void End()
     {

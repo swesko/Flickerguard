@@ -48,7 +48,8 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 - **New Smart cap tab** with a per-game switch and a live chart of FPS against the cap.
 - **CSV:** new `gpu_ms`, `smart_cap` and `smart_cap_state` columns.
 - **Needs** [RTSS](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download) 7.3.7 or newer, because its limiter accepts a new cap while the game runs. FlickerGuard changes only the frame limit in that game's RTSS profile and puts it back when the game closes.
-- **Limits:** it can't create frames, so sudden drops are shortened, not removed. It stays off with Frame Generation. RTSS hooks into games, so don't use it where an anti-cheat forbids that. It is not G-SYNC Pulsar, which needs special LCD backlight hardware.
+- **Limits:** it can't create frames, so sudden drops are shortened, not removed. It stays off with Frame Generation. It is not G-SYNC Pulsar, which needs special LCD backlight hardware.
+- **Anti-cheat safeguard.** RTSS hooks into games, and some anti-cheats block that. FlickerGuard opens RTSS only while a game you chose is running and closes it afterwards. It refuses, or switches off, when it sees a known online game, a running anti-cheat, or anti-cheat files in the game's folder. The list can't be complete, so there is also a "Never for this game" button. If you start RTSS yourself, FlickerGuard only warns you; it doesn't close it. For online games, use the fixed FPS cap on the Game profiles tab.
 - **Simulation only so far:** with a made-up game load (5 runs), refresh-rate movement fell by more than half and average FPS by about 16%. Real games will differ.
 
 ## New in v0.2.4
@@ -138,6 +139,7 @@ You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
 | `src/Samplers.cs` | PresentMon process, DWM frame counter, screen darkness sampler |
 | `src/NvidiaManager.cs` | NVIDIA driver settings (DRS) read/write with undo |
 | `src/SmartCap.cs` | Smart-cap controller (no Windows code, tested against a simulated game) |
+| `src/AntiCheat.cs` | Which games the smart cap must leave alone (list, processes, files) |
 | `src/Rtss.cs` | Sets one game's RTSS frame limit, with undo; starts and stops the smart cap |
 | `src/NvidiaLfc.cs` | Frame-doubling fix: finds each NVIDIA adapter's driver key via SetupAPI, writes `vrrFrameSplitBehavior` with undo, restarts the driver with pnputil |
 | `src/DisplayManager.cs`, `WindowsVrr.cs`, `WindowsMpo.cs` | Refresh rate, Windows VRR flag, MPO switch, all with undo |

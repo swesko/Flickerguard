@@ -127,6 +127,7 @@ public class AppSettings
     public string LfcPendingBoot { get; set; } = ""; // boot time when the LFC value was changed but the driver not yet restarted
     public int DarkLumaMax { get; set; } = 60;           // 0-255: pixels between 4 and this count as "dark gray"
     public List<string> SmartCapApps { get; set; } = new();   // games the smart cap may control (replace the list, never edit it in place)
+    public List<string> SmartCapNever { get; set; } = new();  // the player's own "never" list, on top of the built-in one
     public List<AppProfile> Profiles { get; set; } = new();
 
     public static AppSettings Load()

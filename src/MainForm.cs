@@ -451,8 +451,8 @@ public class MainForm : Form
         top.Controls.Add(H("Smart cap (experimental)", 14f));
         top.Controls.Add(P("Moves a game's FPS cap with its load. When the game stops keeping up, the cap drops within about a second. When the GPU has room again, it climbs in small steps. " +
                            "Even frame times keep the refresh rate, and dark grays, steadier. It costs some FPS, and it can't hide a sudden stutter.", 1100));
-        top.Controls.Add(P("Needs PresentMon and RivaTuner Statistics Server (RTSS, free) running. RTSS hooks into the game, so leave this off in online games whose anti-cheat forbids overlays. " +
-                           "The game's own RTSS limit comes back when the game closes.", 1100));
+        top.Controls.Add(P("Needs PresentMon and RivaTuner Statistics Server (RTSS, free). RTSS hooks into games, and some anti-cheats block that. So FlickerGuard opens RTSS only while a game you turned on is running, " +
+                           "and switches off when it sees an online game or an anti-cheat. No list is complete: for a game it doesn't know, click 'Never for this game' (click again to undo). If RTSS starts with Windows, turn that off in RTSS.", 1100));
         var r = Row();
         _cbSmart = Combo(300); _cbSmart.DropDownStyle = ComboBoxStyle.DropDown;
         _cbSmart.DropDown += (_, _) =>
@@ -468,9 +468,9 @@ public class MainForm : Form
         }
         var on = MakeButton("Turn on for this game", 0, true); on.Click += (_, _) => { if (Exe() is string x) SetSmartCap(x, true); };
         var off = MakeButton("Turn off"); off.Click += (_, _) => { if (Exe() is string x) SetSmartCap(x, false); };
-        var start = MakeButton("Start RTSS"); start.Click += (_, _) => Toast(Rtss.Start(), "RTSS started");
+        var never = MakeButton("Never for this game"); never.Click += (_, _) => { if (Exe() is string x) SetSmartCapNever(x); };
         var get = MakeButton("Get RTSS"); get.Click += (_, _) => OpenUrl(Rtss.DownloadUrl);
-        r.Controls.AddRange(new Control[] { _cbSmart, on, off, start, get });
+        r.Controls.AddRange(new Control[] { _cbSmart, on, off, never, get });
         top.Controls.Add(r);
         _lblSmartApps = P("", 1100); top.Controls.Add(_lblSmartApps);
         _lblSmart = P("", 1100); _lblSmart.ForeColor = Theme.Text; top.Controls.Add(_lblSmart);
@@ -491,6 +491,11 @@ public class MainForm : Form
     void SetSmartCap(string exe, bool on)
     {
         if (string.IsNullOrEmpty(exe)) return;
+        if (on && _smartCap.WhyNot(exe, _cfg) is string why)
+        {
+            Toast($"Smart cap stays off for {exe}: {why}.\n\nUse a fixed cap instead: Game profiles > FPS cap. That one is set in the NVIDIA driver and doesn't need RTSS.", null);
+            return;
+        }
         var list = _cfg.SmartCapApps.Where(a => !a.Equals(exe, StringComparison.OrdinalIgnoreCase)).ToList();
         if (on) list.Add(exe);
         _cfg.SmartCapApps = list; _cfg.Save();
@@ -499,10 +504,24 @@ public class MainForm : Form
         RefreshSmartCap();
     }
 
+    void SetSmartCapNever(string exe)
+    {
+        if (_cfg.SmartCapNever.Contains(exe, StringComparer.OrdinalIgnoreCase))
+        {
+            _cfg.SmartCapNever = _cfg.SmartCapNever.Where(a => !a.Equals(exe, StringComparison.OrdinalIgnoreCase)).ToList();
+            _cfg.Save(); Toast(null, $"{exe} is off the never list"); RefreshSmartCap();
+            return;
+        }
+        _cfg.SmartCapNever = _cfg.SmartCapNever.Append(exe).ToList();
+        SetSmartCap(exe, false);
+        Toast(null, $"Smart cap will never touch {exe}");
+    }
+
     void RefreshSmartCap()
     {
         if (_cSmart == null) return;
-        _lblSmartApps.Text = "On for: " + (_cfg.SmartCapApps.Count == 0 ? "no games" : string.Join(", ", _cfg.SmartCapApps));
+        _lblSmartApps.Text = "On for: " + (_cfg.SmartCapApps.Count == 0 ? "no games" : string.Join(", ", _cfg.SmartCapApps)) +
+                             (_cfg.SmartCapNever.Count == 0 ? "" : "     Never for: " + string.Join(", ", _cfg.SmartCapNever));
         _lblSmart.Text = "Now: " + _smartCap.Status;
         var lim = SmartCapLimits.For(_display?.RefreshHz ?? 60, _cfg.VrrMinHz, _metrics.ActiveLfcSplit);
         _cSmart.Bands.Clear();
@@ -770,6 +789,8 @@ public class MainForm : Form
         _pGsync.Set(NvidiaManager.Available ? "G-SYNC: " + (t.GsyncMode is uint gm ? NvidiaManager.Describe(NvidiaManager.VRR_MODE, gm) : "?") : "NVIDIA: not available",
             !NvidiaManager.Available ? Theme.Text2 : t.GsyncMode == 2 ? Theme.Warning : Theme.Good);
         _pFrames.Set(t.Source.StartsWith("PresentMon") ? "PresentMon: live" : "Frames: desktop counter only", t.Source.StartsWith("PresentMon") ? Theme.Good : Theme.Warning);
+        if (_smartCap.Warning != null) _status.Text = "⚠  " + _smartCap.Warning;
+        else if (_status.Text.StartsWith("⚠")) _status.Text = "";
         _pFront.Set($"In front: {t.App}{(t.Fullscreen ? " (fullscreen)" : "")}", Theme.Blue);
         _tFps.Set(t.Fps > 0 ? t.Fps.ToString("0") : "-", t.App);
         _tFrame.Set(t.FrameMs > 0 ? t.FrameMs.ToString("0.0") + " ms" : "-", $"worst 1%: {t.FrameP99Ms:0} ms ({t.SpikeRatio:0.0}x), variation {t.JitterPct:0}%");
