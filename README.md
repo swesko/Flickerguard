@@ -13,7 +13,7 @@ Screenshots from a real Windows PC are coming soon. The app was built on Linux, 
    - an **estimate** of the real panel refresh (VRR plus NVIDIA frame doubling)
    - how much of the screen is **dark gray**, which is where OLED VRR flicker shows
    - a **flicker risk score from 0 to 100**, with the reason ("frame times vary 40%", "FPS crossing the frame-doubling point", and so on)
-2. **Shows it on a dashboard**: live charts (FPS vs. panel Hz with the 58–65 fps "flip zone" marked, risk, frame time, dark-gray share) and a frame-time histogram. Hover over a chart for exact values. You can pick 1, 5 or 30 minutes of history.
+2. **Shows it on a dashboard**: live charts (FPS vs. panel Hz with the frame-doubling "flip zone" marked, risk, frame time, dark-gray share) and a frame-time histogram. Hover over a chart for exact values. You can pick 1, 5 or 30 minutes of history.
 3. **Logs everything to CSV** (2 rows per second) so you can analyze it in Excel, Power BI or Python.
 4. **Suggests fixes and applies them with one click.** Every change can be undone.
    - Switch the Windows refresh rate (manually, or automatically per game)
@@ -47,6 +47,31 @@ Work moves in one direction: `alpha`, then `pre-release`, then `main`. Tags with
 4. Use your PC normally for about 30 seconds (the desktop, a game menu), then open **Fixes**.
 
 Nothing to install: the .exe contains everything it needs, including .NET.
+
+## New in v0.4.0-alpha.2
+
+A bug hunt, a cleaner look and a smaller, lighter app. No new features.
+
+**Fixed**
+- **Undo list and settings can't get lost any more.** They are written to a new file first and then swapped in. A damaged file is kept as `.unreadable` instead of being overwritten.
+- **Only one FlickerGuard at a time.** Two open copies overwrote each other's undo list. Starting it again now brings the open window to the front.
+- **Game profiles:** the desktop refresh rate list was empty until something else filled it. After a game, the refresh rate now goes back to what it was right before the game, on the right monitor. "Add the last game" no longer throws away rows you typed, and wrong numbers are reported.
+- **Screen changes are noticed.** A new resolution, refresh rate or monitor (set in Windows or by a game) used to be ignored until a restart.
+- **Dark-gray reading behind a game:** when FlickerGuard was maximized and a game covered it, the reading froze at an old value.
+- **Frame-doubling fix:** it asked for a driver restart even when the setting was already running, and the score then used the wrong value.
+- **Fixes tab:** a number you were typing was reset every 30 seconds, and old suggestion cards were never cleaned up.
+- **Charts:** long time ranges skipped measurements and could hide spikes; now every pixel shows its lowest and highest value. Pauses are gaps instead of straight lines. The "flip zone" follows your monitor and driver setting.
+- **One drawing error or a full disk** no longer stops the measuring. PresentMon problems are shown on the Setup tab.
+
+**Look**
+- Real black background with outlined cards. Black OLED pixels are off, so FlickerGuard's own window can't flicker.
+- Works at 125%, 150% and more Windows scaling. Dark scroll bars and lists. Shorter texts. `Ctrl+Tab` and `Ctrl+1` to `Ctrl+7` switch tabs.
+
+**Lighter**
+- Download: 38 MB instead of 64 MB. Memory: about 17 MB instead of 70 MB. Processor: about 2% of one core instead of 3%. (Old and new version side by side on the same Windows machine, just running.) The unzipped exe is bigger on disk, 93 MB instead of 72 MB, because it is no longer compressed: that is what saves most of the memory.
+- Doesn't draw while a game covers it or it is minimized, copies 1/36 of the pixels for the dark-gray reading, and keeps single frame times for one minute instead of thirty.
+- Doesn't look through all running programs unless you use the smart cap.
+- Now on .NET 10, because Microsoft stopped security updates for .NET 8 in November 2026.
 
 ## New in v0.4.0-alpha.1
 
@@ -130,7 +155,7 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 
 ## Honest notes
 
-- **Not yet tested on a real Windows PC.** It was built on Linux. Everything compiles, but the first run on your PC is the real test.
+- **This alpha needs testing on a real gaming PC.** Every build opens on a Windows machine at GitHub that checks the screen readings and the layout, but that machine has no NVIDIA card, no HDR and no games.
 - "Panel refresh" is an **estimate**. Windows has no way to read the real panel Hz. Your monitor's OSD Hz counter is the real number.
 - Exclusive-fullscreen games may block the screenshot used for the dark-gray measurement. Borderless windowed works best.
 - A G-SYNC mode change applies to games started afterwards.
@@ -138,7 +163,7 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 
 ## Notes for collaborators
 
-- **Status:** v0.2.1. The logic is covered by 40 unit tests (`tests/`), and every push runs them and builds the Windows exe in GitHub Actions (download it from the run's *Artifacts*). The window, driver writes and refresh switching have only been tested on one PC so far.
+- **Status:** v0.4.0-alpha.2. The logic is covered by 110 unit tests (`tests/`), and every push runs them and builds the Windows exe in GitHub Actions (download it from the run's *Artifacts*). The window, driver writes and refresh switching have only been tested on one PC so far.
 - **Debugging history:** [docs/DEBUGGING_REPORT.md](docs/DEBUGGING_REPORT.md) lists every bug found, how it was fixed and what's still unverified.
 - **Reporting a bug:** open an issue with what you saw, `%LOCALAPPDATA%\FlickerGuard\app.log`, your GPU/monitor/driver version and, if possible, a short CSV log from the same minutes. Please don't commit your own logs: `session_*.csv` is git-ignored on purpose.
 - **Changing the risk score or VRR check:** that logic lives in `src/RiskModel.cs` with no Windows code in it, so you can work on it from any OS. Add a test in `tests/RiskModelTests.cs` and run `dotnet test tests/FlickerGuard.Tests.csproj`.
@@ -146,7 +171,7 @@ Nothing to install: the .exe contains everything it needs, including .NET.
 
 ## Building from source
 
-You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
+You need the .NET 10 SDK (Windows, or Linux/macOS with cross-targeting).
 - App: `dotnet publish src/FlickerGuard.csproj -c Release -o out` produces `out/FlickerGuard.exe` (single file, self-contained).
 - Tests: `dotnet test tests/FlickerGuard.Tests.csproj` runs on any OS. They cover the risk model, VRR verdict, LFC math, PresentMon parsing and the undo journal.
 - CI: every push runs the tests and a Windows build. The exe is attached to the GitHub Actions run.
@@ -164,8 +189,9 @@ You need the .NET 8 SDK (Windows, or Linux/macOS with cross-targeting).
 | `src/NvidiaLfc.cs` | Frame-doubling fix: finds each NVIDIA adapter's driver key via SetupAPI, writes `vrrFrameSplitBehavior` with undo, restarts the driver with pnputil |
 | `src/DisplayManager.cs`, `WindowsVrr.cs`, `WindowsMpo.cs` | Refresh rate, Windows VRR flag, MPO switch, all with undo |
 | `src/Advisor.cs` | Turns the last 30 s into suggested fixes; undo-all |
-| `src/Storage.cs` | Settings, game profiles, undo journal (`%LOCALAPPDATA%\FlickerGuard`) |
-| `src/MainForm.cs`, `Charts.cs`, `Ui.cs` | Window, tabs, charts, styled controls |
+| `src/Storage.cs` | Safe file saving (`JsonFile`), settings, game profiles, undo journal (`%LOCALAPPDATA%\FlickerGuard`) |
+| `src/MainForm.cs`, `MainForm.Pages.cs`, `BrightnessPage.cs` | Window and measuring loop; the tabs |
+| `src/Charts.cs`, `BrightnessChart.cs`, `Ui.cs` | Charts; colors, fonts, buttons and tabs. Everything drawn by hand uses 100%-scaling pixels (`DrawnControl`) |
 
 ## License
 

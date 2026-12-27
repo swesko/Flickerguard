@@ -22,7 +22,54 @@ public static class AppPaths
 
     public static void Log(string msg)
     {
-        try { File.AppendAllText(AppLog, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}{Environment.NewLine}"); } catch { }
+        lock (LogGate)
+        {
+            // an error that repeats every half second must not fill the disk
+            if (msg == _lastMsg) { _repeats++; return; }
+            string again = _repeats > 0 ? $"(the line above repeated {_repeats} more times){Environment.NewLine}" : "";
+            _lastMsg = msg; _repeats = 0;
+            try
+            {
+                if (new FileInfo(AppLog) is { Exists: true, Length: > MaxLog }) File.Move(AppLog, AppLog + ".old", true);
+                File.AppendAllText(AppLog, $"{again}{DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}{Environment.NewLine}");
+            }
+            catch { }
+        }
+    }
+
+    const long MaxLog = 1_000_000;
+    static readonly object LogGate = new();
+    static string _lastMsg; static int _repeats;
+}
+
+/// <summary>
+/// Loads and saves the app's JSON files so that a crash or power cut can't destroy them: a new version is written next to
+/// the old one and then swapped in, and a file that can't be read is kept as "name.unreadable" instead of being overwritten.
+/// </summary>
+public static class JsonFile
+{
+    static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    public static T Load<T>(string file) where T : class, new()
+    {
+        try { if (File.Exists(file)) return JsonSerializer.Deserialize<T>(File.ReadAllText(file)) ?? new(); }
+        catch (Exception ex)
+        {
+            AppPaths.Log($"{Path.GetFileName(file)} unreadable, kept as .unreadable: {ex.Message}");
+            try { File.Copy(file, file + ".unreadable", true); } catch { }
+        }
+        return new();
+    }
+
+    public static void Save<T>(string file, T value)
+    {
+        string temp = file + ".new";
+        using (var s = new FileStream(temp, FileMode.Create, FileAccess.Write))
+        {
+            JsonSerializer.Serialize(s, value, Indented);
+            s.Flush(true);   // really on the disk before the old file is replaced
+        }
+        File.Move(temp, file, true);
     }
 }
 
@@ -45,23 +92,10 @@ public class ChangeRecord
 public static class UndoJournal
 {
     private static readonly object Gate = new();
-    private static List<ChangeRecord> _items = Load();
+    private static readonly List<ChangeRecord> _items = JsonFile.Load<List<ChangeRecord>>(AppPaths.UndoFile);
 
-    private static List<ChangeRecord> Load()
-    {
-        try
-        {
-            if (File.Exists(AppPaths.UndoFile))
-                return JsonSerializer.Deserialize<List<ChangeRecord>>(File.ReadAllText(AppPaths.UndoFile)) ?? new();
-        }
-        catch (Exception ex) { AppPaths.Log("Undo journal unreadable: " + ex.Message); }
-        return new();
-    }
-
-    private static void Save()
-    {
-        File.WriteAllText(AppPaths.UndoFile, JsonSerializer.Serialize(_items, new JsonSerializerOptions { WriteIndented = true }));
-    }
+    // An error here is passed on to the caller on purpose: without a saved original, the change must not be made.
+    private static void Save() => JsonFile.Save(AppPaths.UndoFile, _items);
 
     public static IReadOnlyList<ChangeRecord> Items { get { lock (Gate) return _items.ToList(); } }
 
@@ -126,26 +160,26 @@ public class AppSettings
     public int VrrMinHz { get; set; } = 48;              // bottom of the monitor's VRR range
     public int LfcThresholdHz { get; set; } = 62;        // NVIDIA often starts frame doubling ~58-65 fps
     public string LfcPendingBoot { get; set; } = ""; // boot time when the LFC value was changed but the driver not yet restarted
+    public uint? LfcRunning { get; set; }                // the LFC value the driver still runs with while a change is pending (null = driver default)
     public int DarkLumaMax { get; set; } = 60;           // 0-255: pixels between 4 and this count as "dark gray"
     public List<string> SmartCapApps { get; set; } = new();   // games the smart cap may control (replace the list, never edit it in place)
     public List<string> SmartCapNever { get; set; } = new();  // the player's own "never" list, on top of the built-in one
     public bool BrightnessOn { get; set; }               // read the brightness of the app in front
     public int SdrWhiteNits { get; set; } = 200;         // how bright the monitor shows white in SDR (its OSD brightness decides; Windows can't tell)
-    public List<AppProfile> Profiles { get; set; } = new();
+    public List<AppProfile> Profiles { get; set; } = new();  // replace the list, never edit it in place: the measuring loop reads it
 
-    public static AppSettings Load()
+    static readonly object Gate = new();   // the measuring loop and the window can save at the same moment
+
+    public static AppSettings Load() => JsonFile.Load<AppSettings>(AppPaths.SettingsFile);
+
+    public void Save()
     {
-        try
+        lock (Gate)
         {
-            if (File.Exists(AppPaths.SettingsFile))
-                return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(AppPaths.SettingsFile)) ?? new();
+            try { JsonFile.Save(AppPaths.SettingsFile, this); }
+            catch (Exception ex) { AppPaths.Log("Settings not saved: " + ex.Message); }
         }
-        catch (Exception ex) { AppPaths.Log("Settings unreadable: " + ex.Message); }
-        return new();
     }
-
-    public void Save() =>
-        File.WriteAllText(AppPaths.SettingsFile, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
 
     /// <summary>
     /// Keeps Game profiles in sync when a single per-app NVIDIA setting is undone on the Changes / Undo tab.

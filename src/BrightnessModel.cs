@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 namespace FlickerGuard;
 
 /// <summary>
@@ -55,8 +53,10 @@ public static class LightMath
 /// <summary>Collects the light of many pixels and gives the average and a peak that ignores stray pixels.</summary>
 public sealed class LightHistogram
 {
-    const int PerOctave = 64, Octaves = 27;             // steps of about 1%, from 0.0001 up to 10000+
-    const double Floor = 0.0001;
+    const int PerOctave = 64, Octaves = 27;             // steps of 0.8 to 1.6%, from 0.0001 up to 10000+
+    const int StepShift = 23 - 6;                       // 2^6 = 64 steps per doubling
+    const float FloorF = 0.0001f;
+    static readonly int FloorBits = BitConverter.SingleToInt32Bits(FloorF);
     readonly long[] _bins = new long[PerOctave * Octaves + 1];
     double _sum, _max;
     public long Count { get; private set; }
@@ -64,7 +64,8 @@ public sealed class LightHistogram
     public void Add(float v)
     {
         Count++; _sum += v; if (v > _max) _max = v;
-        int i = v <= Floor ? 0 : 1 + (int)(MathF.Log2(v / (float)Floor) * PerOctave);
+        // A float's own bits count up evenly within each doubling, so they give the step directly. Much faster than a logarithm.
+        int i = v <= FloorF ? 0 : 1 + ((BitConverter.SingleToInt32Bits(v) - FloorBits) >> StepShift);
         _bins[Math.Min(i, _bins.Length - 1)]++;
     }
 
@@ -81,7 +82,7 @@ public sealed class LightHistogram
             for (int i = _bins.Length - 1; i > 0; i--)
             {
                 seen += _bins[i];
-                if (seen > above) return Math.Min(_max, Floor * Math.Pow(2, i / (double)PerOctave));
+                if (seen > above) return Math.Min(_max, BitConverter.Int32BitsToSingle(FloorBits + (i << StepShift)));
             }
             return 0;
         }
@@ -113,14 +114,13 @@ public sealed class BrightnessLog
 {
     readonly object _gate = new();
     readonly string _file;
-    List<AppBrightness> _items = new();
+    readonly List<AppBrightness> _items;
     bool _dirty;
 
     public BrightnessLog(string file)
     {
         _file = file;
-        try { if (File.Exists(file)) _items = JsonSerializer.Deserialize<List<AppBrightness>>(File.ReadAllText(file)) ?? new(); }
-        catch (Exception ex) { AppPaths.Log("Brightness list unreadable: " + ex.Message); }
+        _items = JsonFile.Load<List<AppBrightness>>(file);
     }
 
     public void Add(LightReading r, DateTime now)
@@ -157,7 +157,7 @@ public sealed class BrightnessLog
         lock (_gate)
         {
             if (!_dirty) return;
-            try { File.WriteAllText(_file, JsonSerializer.Serialize(_items, new JsonSerializerOptions { WriteIndented = true })); _dirty = false; }
+            try { JsonFile.Save(_file, _items); _dirty = false; }
             catch (Exception ex) { AppPaths.Log("Brightness list not saved: " + ex.Message); }
         }
     }

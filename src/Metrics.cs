@@ -71,7 +71,8 @@ public sealed class MetricsEngine
     public uint? GlobalCap;                              // NVIDIA global Max Frame Rate (null = off/unknown)
     public bool NvidiaKnown;                             // driver settings could be read
     /// <summary>The value the running driver actually uses (a pending change only counts after a driver restart).</summary>
-    public uint ActiveLfcSplit => LfcSplitPending ? LfcModel.NvidiaDefault : (LfcSplit ?? LfcModel.NvidiaDefault);
+    public uint ActiveLfcSplit => (LfcSplitPending ? LfcRunning : LfcSplit) ?? LfcModel.NvidiaDefault;
+    public uint? LfcRunning;                             // value the driver started with, while a change is pending
     public uint? LfcSplit;                               // NVIDIA vrrFrameSplitBehavior (null = driver default)
     public bool LfcSplitPending;                         // value changed but the driver has not been restarted yet
     public uint? GsyncMode;                              // 0 off, 1 fullscreen only, 2 fullscreen + windowed, null unknown
@@ -93,8 +94,7 @@ public sealed class MetricsEngine
         // what is in front?
         var hwnd = Native.GetForegroundWindow();
         Native.GetWindowThreadProcessId(hwnd, out var pid);
-        string exe = "idle";
-        try { if (pid != 0) exe = Process.GetProcessById((int)pid).ProcessName + ".exe"; } catch { }
+        string exe = ForegroundApp.Name(hwnd, pid) ?? "idle";
         bool fullscreen = false;
         if (display != null && !Native.IsZoomed(hwnd) && Native.GetWindowRect(hwnd, out var r) && !IsDesktop(exe)) // maximized windows are not fullscreen
             fullscreen = r.Left <= display.Bounds.Left && r.Top <= display.Bounds.Top && r.Right >= display.Bounds.Right && r.Bottom >= display.Bounds.Bottom;
@@ -202,6 +202,11 @@ public sealed class MetricsEngine
         {
             History.Add(t);
             if (History.Count > 3600) History.RemoveRange(0, History.Count - 3600); // keep 30 min
+            // single frame times are only shown for the last minute; dropping older ones saves many MB in a long session
+            for (int i = History.Count - 130; i >= 0 && History[i].RecentFrameMs.Length + History[i].NewFrames.Length > 0; i--)
+            {
+                History[i].RecentFrameMs = Array.Empty<double>(); History[i].NewFrames = Array.Empty<(double, double)>();
+            }
         }
         return t;
     }
@@ -212,7 +217,28 @@ public sealed class MetricsEngine
         {
             if (History.Count == 0) return new();
             double from = History[^1].T - seconds;
-            return History.Where(h => h.T >= from).ToList();
+            int i = History.Count;
+            while (i > 0 && History[i - 1].T >= from) i--;
+            return History.GetRange(i, History.Count - i);
+        }
+    }
+}
+
+/// <summary>Name of the program in front. Remembered while the same window stays in front, instead of asking Windows twice a second.</summary>
+static class ForegroundApp
+{
+    static readonly object Gate = new();
+    static IntPtr _hwnd; static uint _pid; static string _name;
+
+    /// <summary>For example "game.exe", or null when it can't be found.</summary>
+    public static string Name(IntPtr hwnd, uint pid)
+    {
+        if (pid == 0) return null;
+        lock (Gate)
+        {
+            if (hwnd == _hwnd && pid == _pid) return _name;
+            try { using var p = Process.GetProcessById((int)pid); _name = p.ProcessName + ".exe"; _hwnd = hwnd; _pid = pid; return _name; }
+            catch { _pid = 0; return null; }
         }
     }
 }
@@ -224,7 +250,13 @@ public sealed class CsvLogger : IDisposable
     StreamWriter _w;
     public string FilePath { get; private set; }
 
+    /// <summary>A full disk or a locked folder must not stop the measuring, so errors only go to app.log.</summary>
     public void Write(Tick t)
+    {
+        try { WriteRow(t); } catch (Exception ex) { AppPaths.Log("CSV not written: " + ex.Message); }
+    }
+
+    void WriteRow(Tick t)
     {
         lock (_gate)
         {
@@ -252,6 +284,6 @@ public sealed class CsvLogger : IDisposable
 
     static string Q(string s) => "\"" + (s ?? "").Replace("\"", "'") + "\"";
 
-    public void Stop() { lock (_gate) { _w?.Dispose(); _w = null; } }
+    public void Stop() { lock (_gate) { try { _w?.Dispose(); } catch { } _w = null; } }
     public void Dispose() => Stop();
 }

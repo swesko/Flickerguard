@@ -21,7 +21,7 @@ public sealed class BrightnessReader : IDisposable
     string _deviceName;
     bool _hdr, _rotated, _haveImage, _disposed;
     double _sdrWhite = 80;
-    DateTime _whiteRead = DateTime.MinValue, _retryAt = DateTime.MinValue;
+    DateTime _whiteRead = DateTime.MinValue, _retryAt = DateTime.MinValue, _lastRead;
     LightReading _last; Rectangle _lastArea;
 
     public string Status { get; private set; } = "Off";
@@ -32,8 +32,7 @@ public sealed class BrightnessReader : IDisposable
     {
         var hwnd = Native.GetForegroundWindow();
         Native.GetWindowThreadProcessId(hwnd, out var pid);
-        string exe = null;
-        try { if (pid != 0) { using var p = System.Diagnostics.Process.GetProcessById((int)pid); exe = p.ProcessName + ".exe"; } } catch { }
+        string exe = ForegroundApp.Name(hwnd, pid);
         if (exe == null || MetricsEngine.IsDesktop(exe)) return Idle();
         if (!Native.GetClientRect(hwnd, out var c)) return Idle();
         var origin = new Point(0, 0);
@@ -46,7 +45,17 @@ public sealed class BrightnessReader : IDisposable
         return Native.GetForegroundWindow() == hwnd ? r : null;
     }
 
-    LightReading Idle() { lock (_gate) { if (_dup != null) Status = "Waiting for a game or app"; } return null; }
+    LightReading Idle()
+    {
+        lock (_gate)
+        {
+            if (_dup == null) return null;
+            Status = "Waiting for a game or app";
+            // nothing to read for a while: give the graphics memory back, it is opened again in a moment when needed
+            if ((DateTime.UtcNow - _lastRead).TotalSeconds > 10) Close();
+        }
+        return null;
+    }
 
     /// <summary>Reads one part of a monitor (coordinates start at the monitor's own top left corner).</summary>
     public LightReading Read(string deviceName, Rectangle area, string app)
@@ -57,6 +66,7 @@ public sealed class BrightnessReader : IDisposable
             try
             {
                 if (_dup == null || _deviceName != deviceName) Open(deviceName);
+                _lastRead = DateTime.UtcNow;
                 bool fresh = Grab();
                 if (!_haveImage) { Status = "Waiting for the screen to change"; return null; }
                 if (!fresh && _last != null && _last.App == app && _lastArea == area) return _last with { Fresh = false };

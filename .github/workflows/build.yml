@@ -11,14 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: '8.0.x' }
+        with: { dotnet-version: '10.0.x' }
       - run: dotnet test tests/FlickerGuard.Tests.csproj
   windows-build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: '8.0.x' }
+        with: { dotnet-version: '10.0.x' }
       - run: dotnet publish src/FlickerGuard.csproj -c Release -o out
       - name: Self test (brightness reader on a real Windows desktop, pictures of every tab)
         shell: pwsh
@@ -28,6 +28,19 @@ jobs:
           Get-Content selftest/selftest.txt
           "::notice title=Self test::" + ((Get-Content selftest/selftest.txt) -join '%0A')   # readable on the pull request page
           exit $p.ExitCode
+      - name: Memory and processor use while it just runs (Dashboard open, 40 s)
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $exe = Get-Item out/FlickerGuard.exe
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 20; $p.Refresh(); $cpu = $p.TotalProcessorTime.TotalSeconds
+          Start-Sleep 20; $p.Refresh()
+          $line = "exe {0:0.0} MB, private memory {1:0} MB, working set {2:0} MB, processor {3:0.0}% of one core, {4} handles" -f ($exe.Length / 1MB), ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB), (($p.TotalProcessorTime.TotalSeconds - $cpu) / 20 * 100), $p.HandleCount
+          if ($p.HasExited) { "::error::FlickerGuard closed by itself"; exit 1 }
+          $null = $p.CloseMainWindow()
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); "::error::FlickerGuard did not close"; exit 1 }
+          "::notice title=Resources::$line"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

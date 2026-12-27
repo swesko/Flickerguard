@@ -9,14 +9,14 @@ namespace FlickerGuard;
 /// </summary>
 static class SelfTest
 {
-    public static int Run(string folder)
+    public static int Run(string folder, bool noCapture)
     {
         Directory.CreateDirectory(folder);
         var log = new List<string>(); bool ok = true;
         void Say(string s) { log.Add(s); File.WriteAllLines(Path.Combine(folder, "selftest.txt"), log); }
         try
         {
-            ok = CheckReader(Say);
+            if (noCapture) Say("Screen reading skipped"); else ok = CheckReader(Say) & CheckSampler(Say);
             using var main = new MainForm { StartPosition = FormStartPosition.Manual, Location = Point.Empty };
             var layout = main.SavePages(folder);
             foreach (var problem in layout) Say("Layout: " + problem);
@@ -26,6 +26,24 @@ static class SelfTest
         catch (Exception ex) { Say("FAILED: " + ex); ok = false; }
         Say(ok ? "RESULT: OK" : "RESULT: FAILED");
         return ok ? 0 : 1;
+    }
+
+    /// <summary>The dark-gray measurement on a window of known color, and how long one measurement takes.</summary>
+    static bool CheckSampler(Action<string> say)
+    {
+        var display = DisplayManager.Resolve(null);
+        using var sampler = new ScreenSampler();
+        using var form = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual, Bounds = display.Bounds, TopMost = true, BackColor = Color.FromArgb(30, 30, 30) };
+        form.Show();
+        ScreenStats r = null;
+        for (int i = 0; i < 20; i++) { form.Refresh(); Application.DoEvents(); Thread.Sleep(100); r = sampler.Sample(display.Bounds, 60); if (r.DarkGrayPct > 99) break; }
+        r = sampler.Sample(display.Bounds, 60);
+        bool ok = r.Ok && r.DarkGrayPct > 99 && r.StaticDarkPct > 99 && Math.Abs(r.MeanLuma - 30) < 1;
+        var half = sampler.Sample(display.Bounds, 60, display.Bounds); ok &= half.DarkGrayPct > 99;   // all covered by FlickerGuard: keeps the last value
+        var sw = System.Diagnostics.Stopwatch.StartNew(); const int n = 40;
+        for (int i = 0; i < n; i++) sampler.Sample(display.Bounds, 60);
+        say($"Dark gray: {r.DarkGrayPct:0.0}% of the screen, static {r.StaticDarkPct:0.0}%, brightness {r.MeanLuma:0.0} (expected 100, 100, 30), {sw.Elapsed.TotalMilliseconds / n:0.0} ms per measurement, {(ok ? "ok" : "WRONG")}");
+        return ok;
     }
 
     static bool CheckReader(Action<string> say)
@@ -71,7 +89,7 @@ public partial class MainForm
     internal List<string> SavePages(string folder)
     {
         var problems = new List<string>();
-        _demo = true;
+        _demo = true; TopMost = true;
         Show();
         var rnd = new Random(1);
         for (int i = 240; i > 0; i--)
@@ -80,7 +98,7 @@ public partial class MainForm
             _metrics.History.Add(new Tick
             {
                 Time = DateTime.Now.AddSeconds(-i / 2.0), T = 200 - i / 2.0, App = "examplegame.exe", Source = "PresentMon", Fps = fps, FrameMs = 1000 / fps, FrameP99Ms = 1600 / fps,
-                PanelHzEst = fps, WindowsHz = 240, LfcMultiplier = 1, DarkGrayPct = 30 + rnd.Next(5), Risk = 20 + rnd.Next(25), VrrFactor = 1, RiskWhy = "example data", RecentFrameMs = new[] { 1000 / fps },
+                PanelHzEst = fps, WindowsHz = 240, LfcMultiplier = 1, VrrLikely = true, VrrState = "on (example)", MeanLuma = 41, JitterPct = 12, SmartCap = i < 150 ? 97 : 0, DarkGrayPct = 30 + rnd.Next(5), Risk = 20 + rnd.Next(25), VrrFactor = 1, RiskWhy = "example data", RecentFrameMs = new[] { 1000 / fps },
                 Light = new LightReading("examplegame.exe", true, peak, peak / 9, 200)
             });
         }
@@ -90,38 +108,41 @@ public partial class MainForm
             ("oldgame.exe", false, 1.0, 0.9, 0.2, 0.0), ("a-game-with-a-very-long-name-win64-shipping.exe", false, 0.7, 0.5, 0.1, 0.0)
         }.Select(x => new AppBrightness { App = x.Item1, Hdr = x.Item2, Peak = x.Item3, PeakSum = x.Item4 * 500, AverageSum = x.Item5 * 500, MaxAverage = x.Item5 * 2, SdrWhiteNits = x.Item6, Samples = 500, LastSeen = DateTime.Now }).ToList();
         UpdateUi(_metrics.History[^1]);
-        foreach (var name in _pages.Keys)
-        {
-            _tabs.Select(name); if (name == "Dashboard") UpdateCharts();
-            for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(60); }
-            using var bmp = new Bitmap(Width, Height);
-            DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-            bmp.Save(Path.Combine(folder, "tab-" + string.Concat(name.Where(char.IsLetterOrDigit)) + ".png"), ImageFormat.Png);
-        }
-
-        // the new tab in the normal and the smallest window: does everything fit?
-        _tabs.Select("Brightness");
+        // every tab in the normal and the smallest window: does everything fit?
         foreach (var size in new[] { Size, MinimumSize })
         {
             Size = size;
-            for (int i = 0; i < 5; i++) { Application.DoEvents(); Thread.Sleep(60); }
-            if (_tabs.ContentRight > _tabs.Width) problems.Add($"window {size.Width}x{size.Height}: tabs need {_tabs.ContentRight} px, there are {_tabs.Width}");
-            var page = _pages["Brightness"];
-            void Check(Control c)
+            foreach (var (name, page) in _pages)
             {
-                foreach (Control k in c.Controls)
+                _tabs.Select(name);
+                for (int i = 0; i < 4; i++) { Application.DoEvents(); Thread.Sleep(40); }
+                string where = $"window {Size.Width}x{Size.Height}, {name}";
+                if (_tabs.ContentRight > _tabs.Width) problems.Add($"{where}: tabs need {_tabs.ContentRight} px, there are {_tabs.Width}");
+                void Check(Control c)
                 {
-                    if (k is ScrollBar || !k.Visible) continue;
-                    if (k.Right > c.Width || k.Bottom > c.Height) problems.Add($"window {size.Width}x{size.Height}: {k.GetType().Name} '{k.Text}' {k.Bounds} sticks out of {c.GetType().Name} {c.Size}");
-                    if (k is not DataGridView and not NumericUpDown) Check(k);
+                    bool scrolls = c is ScrollableControl { AutoScroll: true };
+                    foreach (Control k in c.Controls)
+                    {
+                        if (k is ScrollBar || !k.Visible) continue;
+                        if (k.Right > c.ClientSize.Width || (k.Bottom > c.ClientSize.Height && !scrolls)) problems.Add($"{where}: {k.GetType().Name} '{k.Text}' {k.Bounds} sticks out of {c.GetType().Name} {c.ClientSize}");
+                        if (k is not DataGridView and not NumericUpDown) Check(k);
+                    }
                 }
+                Check(page);
+                foreach (var small in new Control[] { _cFps, _cRisk, _cFrame, _cDark, _hist, _cSmart, _cLight, _bars, _lightGrid })
+                    if (small.Visible && small.Height < 80 * DeviceDpi / 96) problems.Add($"{where}: {small.GetType().Name} is only {small.Height} px high");
+                using var bmp = Picture();
+                bmp.Save(Path.Combine(folder, (size == MinimumSize ? "small-" : "tab-") + string.Concat(name.Where(char.IsLetterOrDigit)) + ".png"), ImageFormat.Png);
             }
-            Check(page);
-            if (_bars.Height < 150 || _lightGrid.Height < 80) problems.Add($"window {size.Width}x{size.Height}: chart {_bars.Height} px or table {_lightGrid.Height} px high is too small");
-            using var bmp = new Bitmap(Width, Height);
-            DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
-            bmp.Save(Path.Combine(folder, $"brightness-{size.Width}x{size.Height}.png"), ImageFormat.Png);
         }
         return problems;
+    }
+
+    /// <summary>What is really on the screen, so also what Windows draws itself (lists, scroll bars).</summary>
+    Bitmap Picture()
+    {
+        var bmp = new Bitmap(Width, Height);
+        using var g = Graphics.FromImage(bmp); g.CopyFromScreen(Location, Point.Empty, Size);
+        return bmp;
     }
 }
