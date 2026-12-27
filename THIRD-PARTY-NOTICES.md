@@ -17,7 +17,14 @@ FlickerGuard (MIT, see [LICENSE](LICENSE)) includes the following components. Th
 - Copyright (c) .NET Foundation and Contributors
 - License: MIT, https://github.com/dotnet/runtime/blob/main/LICENSE.TXT and https://github.com/dotnet/winforms/blob/main/LICENSE.TXT
 
-## 3. Not included
+## 3. Vortice.Windows 3.6.2 (Vortice.DXGI, Vortice.Direct3D11 and the packages they need)
+
+- Project: https://github.com/amerkoleci/Vortice.Windows
+- Copyright (c) Amer Koleci and Contributors
+- License: MIT, https://github.com/amerkoleci/Vortice.Windows/blob/main/LICENSE
+- Includes SharpGen.Runtime (MIT), https://github.com/SharpGenTools/SharpGenTools
+
+## 4. Not included
 
 NVIDIA PresentMon is **not** bundled. Users download it themselves from https://github.com/GameTechDev/PresentMon (MIT).
 

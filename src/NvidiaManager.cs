@@ -68,16 +68,20 @@ public static class NvidiaManager
         catch { return (null, false); } // "setting not found" = driver default
     }
 
-    /// <summary>Value of a setting in the global profile (null = driver default).</summary>
-    public static uint? GetGlobal(uint id)
+    /// <summary>
+    /// G-SYNC mode and FPS cap from the global profile, in one go: opening the driver's settings is the slow part.
+    /// NVIDIA Control Panel writes "Global Mode" for G-SYNC; older setups only have "Application Mode".
+    /// </summary>
+    public static (uint? Gsync, uint? Cap) ReadGlobals()
     { lock (Gate) {
-        if (!Available) return null;
+        if (!Available) return (null, null);
         try
         {
             using var s = DriverSettingsSession.CreateAndLoad();
-            return Read(s.CurrentGlobalProfile, id).value;
+            var p = s.CurrentGlobalProfile;
+            return (Read(p, VRR_REQUEST_STATE).value ?? Read(p, VRR_MODE).value, Read(p, FRL_FPS).value);
         }
-        catch (Exception ex) { AppPaths.Log("DRS read failed: " + ex.Message); return null; }
+        catch (Exception ex) { AppPaths.Log("DRS read failed: " + ex.Message); return (null, null); }
     } }
 
     public static string SetGlobal(uint id, uint value)
@@ -98,19 +102,19 @@ public static class NvidiaManager
         catch (Exception ex) { return "NVIDIA write failed (run as admin?): " + ex.Message; }
     } }
 
-    /// <summary>Value for one game exe (null = not set for that exe).</summary>
-    public static uint? GetApp(string exe, uint id)
+    /// <summary>G-SYNC settings of one game exe (null = not set for that exe).</summary>
+    public static (uint? mode, uint? state) ReadAppGsync(string exe)
     { lock (Gate) {
-        if (!Available) return null;
+        if (!Available) return (null, null);
         try
         {
             using var s = DriverSettingsSession.CreateAndLoad();
             var p = s.FindApplicationProfile(exe);
-            if (p == null) return null;
-            var (v, here) = Read(p, id);
-            return here ? v : null;
+            if (p == null) return (null, null);
+            var (mode, modeHere) = Read(p, VRR_MODE); var (state, stateHere) = Read(p, VRR_APP_OVERRIDE);
+            return (modeHere ? mode : null, stateHere ? state : null);
         }
-        catch { return null; }
+        catch { return (null, null); }
     } }
 
     static string ProfileNameFor(string exe) => "FlickerGuard - " + exe;
@@ -192,9 +196,6 @@ public static class NvidiaManager
         }
         catch (Exception ex) { return "NVIDIA restore failed: " + ex.Message; }
     } }
-
-    /// <summary>Global G-SYNC mode: NVIDIA Control Panel writes "Global Mode"; older setups only have "Application Mode".</summary>
-    public static uint? GetGlobalGsyncMode() => GetGlobal(VRR_REQUEST_STATE) ?? GetGlobal(VRR_MODE);
 
     /// <summary>Sets both the global mode and the default application mode, so the change sticks whichever one the driver reads.</summary>
     public static string SetGlobalGsyncMode(uint mode) => SetGlobal(VRR_REQUEST_STATE, mode) ?? SetGlobal(VRR_MODE, mode);

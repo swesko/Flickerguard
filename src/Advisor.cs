@@ -135,7 +135,7 @@ public static class Advisor
                                  : "Cap at 50 fps (doubling always on) or lower settings to stay above 70 fps."),
                     Priority = 85,
                     ActionLabel = nv && !pending ? "Use frame-doubling fix (lowest multiplier)" : null,
-                    Apply = nv && !pending ? () => { var e = NvidiaLfc.Set(LfcModel.LowestMultiplier); if (e == null) { m.LfcSplit = LfcModel.LowestMultiplier; m.LfcSplitPending = true; NvidiaLfc.MarkPending(cfg, true); } return e; } : null,
+                    Apply = nv && !pending ? () => { return NvidiaLfc.Change(cfg, () => NvidiaLfc.Set(LfcModel.LowestMultiplier)); } : null,
                 });
             }
 
@@ -212,7 +212,7 @@ public static class Advisor
     public static string SaveProfile(AppSettings cfg, string exe, Action<AppProfile> change)
     {
         var p = cfg.Profiles.FirstOrDefault(x => x.Exe.Equals(exe, StringComparison.OrdinalIgnoreCase));
-        if (p == null) { p = new AppProfile { Exe = exe.ToLowerInvariant() }; cfg.Profiles.Add(p); }
+        if (p == null) { p = new AppProfile { Exe = exe.ToLowerInvariant() }; cfg.Profiles = cfg.Profiles.Append(p).ToList(); }
         change(p);
         cfg.Save();
         return ApplyDriverParts(p);
@@ -221,7 +221,8 @@ public static class Advisor
     /// <summary>FPS cap and VRR on/off are stored inside the NVIDIA driver for that exe (they work even when FlickerGuard is closed).</summary>
     public static string ApplyDriverParts(AppProfile p)
     {
-        if (!NvidiaManager.Available) return "NVIDIA driver API not available.";
+        if (!NvidiaManager.Available) // a profile that only switches the refresh rate works on any graphics card
+            return p.FpsCap > 0 || p.Vrr != "Default" ? $"{p.Exe}: FPS cap and G-SYNC need an NVIDIA card. The refresh rate still works." : null;
         string err = p.FpsCap > 0
             ? NvidiaManager.SetApp(p.Exe, NvidiaManager.FRL_FPS, (uint)p.FpsCap)
             : NvidiaManager.ClearApp(p.Exe, NvidiaManager.FRL_FPS);
@@ -241,17 +242,8 @@ public static class Advisor
         var errors = new List<string>();
         foreach (var rec in UndoJournal.Items.Reverse())
         {
-            string err = rec.Kind switch
-            {
-                "refresh" => DisplayManager.Restore(rec),
-                "registry" => WindowsVrr.Restore(rec),
-                "registry-mpo" => WindowsMpo.Restore(rec),
-                "registry-lfc" => NvidiaLfc.Restore(rec),
-                "rtss-cap" => Rtss.Restore(rec),
-                "drs-global" or "drs-app" => NvidiaManager.Restore(rec),
-                _ => null
-            };
-            if (err == null) UndoJournal.Remove(rec.Key); else errors.Add(rec.Description + ": " + err);
+            string err = UndoOne(rec);
+            if (err != null) errors.Add(rec.Description + ": " + err);
         }
         return errors.Count == 0 ? null : string.Join("\n", errors);
     }

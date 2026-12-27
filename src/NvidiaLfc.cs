@@ -93,11 +93,27 @@ public static class NvidiaLfc
 
     static DateTime BootTimeUtc() => DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
 
-    /// <summary>Remember that the value changed in this Windows session; it only takes effect after a driver restart or reboot.</summary>
-    public static void MarkPending(AppSettings cfg, bool pending)
+    /// <summary>
+    /// Makes a change (set or undo) and remembers which value the driver is still running with, because a new one only takes
+    /// effect after a driver restart or reboot. Setting the value that is already running is not a pending change.
+    /// </summary>
+    public static string Change(AppSettings cfg, Func<string> change)
     {
-        cfg.LfcPendingBoot = pending ? BootTimeUtc().ToString("o") : "";
-        cfg.Save();
+        uint? running = IsPending(cfg) ? cfg.LfcRunning : Get(out _);
+        var err = change();
+        if (LfcModel.NeedsRestart(running, Get(out _)))
+        {
+            cfg.LfcRunning = running; cfg.LfcPendingBoot = BootTimeUtc().ToString("o"); cfg.Save();
+        }
+        else ClearPending(cfg);
+        return err;
+    }
+
+    /// <summary>The driver has (re)started, so it runs with the saved value.</summary>
+    public static void ClearPending(AppSettings cfg)
+    {
+        if (cfg.LfcPendingBoot == "" && cfg.LfcRunning == null) return;
+        cfg.LfcPendingBoot = ""; cfg.LfcRunning = null; cfg.Save();
     }
 
     /// <summary>True when the value was changed since the driver last started (same Windows session, no driver restart yet).</summary>
@@ -106,7 +122,7 @@ public static class NvidiaLfc
         if (string.IsNullOrEmpty(cfg.LfcPendingBoot)) return false;
         if (DateTime.TryParse(cfg.LfcPendingBoot, null, System.Globalization.DateTimeStyles.RoundtripKind, out var t)
             && Math.Abs((t.ToUniversalTime() - BootTimeUtc()).TotalMinutes) < 3) return true;
-        MarkPending(cfg, false); // Windows restarted since: the driver has read the new value
+        ClearPending(cfg); // Windows restarted since: the driver has read the new value
         return false;
     }
 
@@ -141,8 +157,9 @@ public static class NvidiaLfc
                 var psi = new ProcessStartInfo("pnputil.exe", $"/restart-device \"{a.InstanceId}\"")
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
                 using var p = Process.Start(psi);
-                string output = p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
-                p.WaitForExit(60_000);
+                var error = p.StandardError.ReadToEndAsync(); // both at once: reading one after the other can hang
+                string output = p.StandardOutput.ReadToEnd() + error.Result;
+                if (!p.WaitForExit(60_000)) return "Driver restart is taking too long. Restart Windows instead to apply.";
                 AppPaths.Log($"pnputil restart {a.InstanceId}: exit {p.ExitCode} {output.Trim()}");
                 if (p.ExitCode != 0)
                     return $"Driver restart failed (pnputil exit {p.ExitCode}). Restart Windows instead to apply.";

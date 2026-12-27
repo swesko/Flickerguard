@@ -262,6 +262,9 @@ public static class LfcModel
 
     public static bool IsLowest(uint split) => (split & LowestBit) != 0;
 
+    /// <summary>Does the driver need a restart? Only if the saved value differs from the one it is running with (null = NVIDIA default).</summary>
+    public static bool NeedsRestart(uint? running, uint? saved) => (running ?? NvidiaDefault) != (saved ?? NvidiaDefault);
+
     public static string Describe(uint? split) => split switch
     {
         null => "NVIDIA default (not set)",

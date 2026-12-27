@@ -194,6 +194,12 @@ public sealed class SmartCapRunner
         lock (_gate)
         {
             if (!_enabled) return;
+            if (cfg.SmartCapApps.Count == 0 && _exe == null && !_startedRtss)
+            {
+                // nobody uses the smart cap: don't go through all running programs every 1.5 s
+                _protected = _refused = Warning = null; Status = "No game chosen yet";
+                return;
+            }
             if (t.T >= _nextGuard) { _nextGuard = t.T + 1.5; Guard(cfg, t.T); }
             if (_protected != null)
             {

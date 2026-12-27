@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <Nullable>disable</Nullable>
@@ -9,16 +9,50 @@
     <RootNamespace>FlickerGuard</RootNamespace>
     <AssemblyName>FlickerGuard</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.3.0</Version>
+    <Version>0.4.0-alpha.2</Version>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <!-- Not compressed: Windows then loads only the parts in use straight from the file (17 MB of memory instead of 56). The zip download is the same size either way. -->
+    <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+
+    <!-- Smaller and lighter: English system texts only, one garbage collector thread less, and give unused memory back. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TieredPGO>false</TieredPGO>
+    <EventSourceSupport>false</EventSourceSupport>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="NvAPIWrapper.Net" Version="0.8.1.101" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NvAPIWrapper.Net" Version="0.8.1.101" />
+    <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.6.2" />
+  </ItemGroup>
+
+  <!--
+    .NET parts that nothing in the app refers to (design tools, debugger helpers, Visual Basic, directory services, ...).
+    Leaving them out makes the exe smaller. If a new feature needs one, delete its name here.
+  -->
+  <Target Name="LeaveOutUnusedParts" AfterTargets="ResolveRuntimePackAssets">
+    <ItemGroup>
+      <_Unused Include="System.Windows.Forms.Design.dll;System.Windows.Forms.Design.Editors.dll;System.Design.dll;System.Drawing.Design.dll;
+                            Microsoft.VisualBasic.dll;Microsoft.VisualBasic.Core.dll;Microsoft.VisualBasic.Forms.dll;Microsoft.CSharp.dll;
+                            System.DirectoryServices.dll;System.CodeDom.dll;System.Security.Cryptography.Pkcs.dll;System.Security.Cryptography.Xml.dll;
+                            System.Diagnostics.EventLog.Messages.dll;System.Diagnostics.PerformanceCounter.dll;System.IO.Packaging.dll;System.Formats.Tar.dll;
+                            System.Resources.Extensions.dll;System.Security.Permissions.dll;System.Threading.Tasks.Dataflow.dll;System.Linq.AsyncEnumerable.dll;
+                            System.Net.Http.Json.dll;System.Net.ServerSentEvents.dll;Microsoft.DiaSymReader.Native.amd64.dll;mscordbi.dll;
+                            mscordaccore.dll;msquic.dll;clrgc.dll;clrgcexp.dll;
+                            clretwrc.dll" />
+      <_PackAsset Include="@(RuntimePackAsset->'%(Filename)')" FullFile="%(RuntimePackAsset.FullPath)" />
+      <_Wanted Include="@(_PackAsset)" Exclude="@(_Unused->'%(Filename)')" />
+      <_LeftOut Include="@(_PackAsset)" Exclude="@(_Wanted)" />
+      <RuntimePackAsset Remove="@(_LeftOut->'%(FullFile)')" />
+      <ReferenceCopyLocalPaths Remove="@(_LeftOut->'%(FullFile)')" />
+    </ItemGroup>
+  </Target>
 </Project>

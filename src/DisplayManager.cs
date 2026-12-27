@@ -81,7 +81,11 @@ public static class DisplayManager
 
         int r = Native.ChangeDisplaySettingsEx(device, ref dm, IntPtr.Zero, Native.CDS_UPDATEREGISTRY, IntPtr.Zero);
         AppPaths.Log($"Refresh {device}: {original} -> {hz} Hz, result {r}");
-        return r == Native.DISP_CHANGE_SUCCESSFUL ? null : $"Changing to {hz} Hz failed (code {r}).";
+        if (r != Native.DISP_CHANGE_SUCCESSFUL) return $"Changing to {hz} Hz failed (code {r}).";
+        // back at the rate it had before FlickerGuard (a game closed): nothing left to undo
+        if (journal && UndoJournal.Items.Any(i => i.Key == "refresh:" + device && i.Original.GetValueOrDefault("hz") == hz.ToString()))
+            UndoJournal.Remove("refresh:" + device);
+        return null;
     }
 
     public static string Restore(ChangeRecord rec)
